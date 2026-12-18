@@ -131,11 +131,11 @@ Validated on a real POD Go (`0e41:4247`, firmware string
   of all 256 stored presets for a complete backup bundle.
 - `set-param` on a scratch preset, chain blob write (op 21), save
   (op 71) with retry after the expected write-session resync, save
-  verification after recall away/back, and the single-slot restore
-  protocol using a `.pgp`+template reconstructed blob through the Python
-  reference stack. The Rust `backup restore` CLI (both `.blob` and
-  fallback branches) is compiled and covered by offline tests only;
-  whole-bundle restore is also untested on hardware.
+  verification after recall away/back, and single-slot restore using
+  the Rust `backup restore` CLI through both the `.blob` branch and the
+  `.pgp`+template fallback branch. Restored slot values were read back
+  with `show --json`; the initial active preset was restored after each
+  run. Whole-bundle (`--all`) restore is untested on hardware.
 - Firmware 2.50 wire drift: CabMicIr 7 values (no `IrData`) and
   ImpulseResponse 6 values (`Param6`); raw `.blob` is the lossless
   backup, `.pgp` fallback retains structural keys from the active body.

@@ -133,11 +133,10 @@ writes: prefer the stored `.blob` (parsed and checked before writing;
 it preserves structural/assignment data that `.pgp` does not carry); if
 only `.pgp` is present, the importer borrows missing structural keys
 from the active preset body. POD Go `set-param`, chain write (op 21),
-save (op 71) and the single-slot `.pgp`+template restore protocol were
-verified on hardware through the Python reference stack. The Rust
-`backup restore` CLI (both `.blob` and fallback branches) is compiled and
-covered by offline tests, but has not been run on hardware yet;
-whole-bundle restore is also untested on hardware.
+save (op 71) and single-slot restore with the Rust `backup restore` CLI
+were verified on hardware through both the `.blob` branch and the
+`.pgp`+template fallback branch (including the write-session retry after
+save). Whole-bundle (`--all`) restore remains untested on hardware.
 
 ### POD Go Edit `.pgb` backups
 
