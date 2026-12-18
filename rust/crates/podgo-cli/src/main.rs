@@ -1,0 +1,728 @@
+//! `podgo` — cross-platform CLI for Line 6 POD Go and HX / Helix devices.
+
+use anyhow::{Context, Result, anyhow, bail};
+use clap::{Parser, Subcommand};
+use podgo_core::editor::PresetEditor;
+use podgo_core::midi::MidiOut;
+use podgo_core::{
+    BlockView, ChainItem, Connected, Family, ParamKind, ParamValue, ParamView, PresetView,
+    list_attached,
+};
+use serde_json::{Value as Json, json};
+use std::path::PathBuf;
+
+#[derive(Parser)]
+#[command(
+    name = "podgo",
+    version,
+    about = "Cross-platform editor for Line 6 POD Go and HX / Helix devices",
+    long_about = "Controls POD Go and the HX / Helix family (HX Stomp, HX Stomp XL, HX Effects, Helix Floor/LT/Rack) over USB: preset lists, active preset decode, parameter and bypass edits, snapshots, save, POD Go .pgp import/export, and MIDI."
+)]
+struct Cli {
+    /// Log level (error, warn, info, debug, trace)
+    #[arg(long, default_value = "warn", global = true)]
+    log: String,
+    /// MIDI port name fragment (default: "POD Go")
+    #[arg(long, global = true)]
+    midi_port: Option<String>,
+    /// USB product id of the device to open (default: first supported)
+    #[arg(long, global = true)]
+    product_id: Option<u16>,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// List attached Line 6 USB devices and MIDI ports.
+    Probe,
+    /// Device identity, firmware and active preset.
+    Info,
+    /// Setlist names.
+    Setlists,
+    /// Preset list of a setlist (slot, index, name).
+    Presets {
+        /// Setlist index, name fragment, or `factory` / `user`.
+        #[arg(long, default_value = "0")]
+        setlist: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Which preset is active on the pedal.
+    Active,
+    /// Full decoded content of the active preset.
+    Show {
+        #[arg(long)]
+        json: bool,
+        /// Also write a POD Go Edit .pgp file (POD Go only).
+        #[arg(long)]
+        export: Option<PathBuf>,
+    },
+    /// Recall a preset by slot.
+    Recall {
+        #[arg(long, default_value = "0")]
+        setlist: String,
+        slot: i64,
+    },
+    /// Select a snapshot (0-3).
+    Snapshot { index: i64 },
+    /// Change a parameter and send it to the pedal.
+    SetParam {
+        /// Block slot as printed by `show` (POD Go chain slot; HX slot position).
+        slot: usize,
+        /// Parameter index as printed by `show`.
+        index: usize,
+        /// Value: float, integer or `on`/`off` depending on the parameter.
+        value: String,
+        /// HX Amp+Cab: 0 for the amp, 1 for the cab (default 0).
+        #[arg(long, default_value_t = 0)]
+        model_slot: i64,
+        /// Show the parse/send preview without sending.
+        #[arg(long)]
+        no_send: bool,
+    },
+    /// Bypass or enable a block.
+    Bypass {
+        slot: usize,
+        #[arg(long, conflicts_with = "off")]
+        on: bool,
+        #[arg(long)]
+        off: bool,
+        #[arg(long, help = "Preview only, do not write to the pedal")]
+        no_send: bool,
+    },
+    /// Move a block to another chain position.
+    Move {
+        from: usize,
+        to: usize,
+        #[arg(long, help = "Preview only, do not write to the pedal")]
+        no_send: bool,
+    },
+    /// Save the edit buffer to a preset slot.
+    Save {
+        #[arg(long, default_value = "0")]
+        setlist: String,
+        slot: i64,
+        name: String,
+    },
+    /// Export the active preset as POD Go Edit .pgp (POD Go only).
+    Export {
+        path: PathBuf,
+        #[arg(long, default_value = "POD Go Preset")]
+        name: String,
+    },
+    /// Read a .pgp, validate it, optionally write the chain to a POD Go.
+    Import {
+        path: PathBuf,
+        #[arg(long, help = "Write the imported chain to the pedal")]
+        write: bool,
+        #[arg(long)]
+        setlist: Option<String>,
+        #[arg(long)]
+        slot: Option<i64>,
+    },
+    /// MIDI commands, independent of the vendor session.
+    Mid {
+        #[command(subcommand)]
+        command: MidCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum MidCommand {
+    /// Program Change in the active setlist.
+    Recall {
+        preset: u8,
+    },
+    /// CC32 (setlist) + Program Change.
+    RecallIn {
+        #[arg(long, default_value = "0")]
+        setlist: String,
+        preset: u8,
+    },
+    Snapshot {
+        index: u8,
+    },
+    Footswitch {
+        fs: u8,
+        #[arg(long)]
+        off: bool,
+    },
+    Tap,
+    Expression {
+        pedal: u8,
+        value: u8,
+    },
+}
+
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("error: {e:#}");
+        std::process::exit(1);
+    }
+}
+
+fn connect(product_id: Option<u16>) -> Result<Connected> {
+    let attached = list_attached()?;
+    let chosen = match product_id {
+        Some(pid) => attached
+            .iter()
+            .find(|d| d.product_id == pid)
+            .ok_or_else(|| anyhow!("no supported device with product id {pid:#06x}"))?,
+        None => attached
+            .first()
+            .ok_or_else(|| anyhow!("no supported Line 6 USB device attached"))?,
+    };
+    Connected::open_detected(chosen).with_context(|| format!("open {}", chosen.name))
+}
+
+fn run() -> Result<()> {
+    let cli = Cli::parse();
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(&cli.log)).init();
+
+    if let Command::Mid { command } = &cli.command {
+        return midi(command, cli.midi_port.as_deref());
+    }
+
+    match &cli.command {
+        Command::Probe => probe(),
+        Command::Info => {
+            let mut dev = connect(cli.product_id)?;
+            let state = dev.active_state()?;
+            let view = dev.view()?;
+            println!(
+                "{} ({})  USB {:04x}:{:04x}",
+                dev.name(),
+                dev.family().label(),
+                0x0e41,
+                dev.product_id()
+            );
+            if !view.firmware.is_empty() {
+                println!("firmware\t{}", view.firmware);
+            }
+            println!("setlist\t{}", state.setlist);
+            println!("slot\t{}", state.slot);
+            println!("name\t{}", state.name);
+            Ok(())
+        }
+        Command::Setlists => {
+            let mut dev = connect(cli.product_id)?;
+            for (i, name) in dev.list_setlists()?.iter().enumerate() {
+                println!("{i}\t{name}");
+            }
+            Ok(())
+        }
+        Command::Presets { setlist, json } => {
+            let mut dev = connect(cli.product_id)?;
+            let setlist = resolve_setlist(&mut dev, setlist)?;
+            let entries = dev.list_presets(setlist)?;
+            if *json {
+                let arr: Vec<_> = entries
+                    .iter()
+                    .map(|e| json!({"slot": e.slot, "index": e.index, "name": e.name}))
+                    .collect();
+                println!("{}", serde_json::to_string_pretty(&arr)?);
+            } else {
+                for e in entries {
+                    println!("{:3}  {:5}  {}", e.slot, e.index, e.name);
+                }
+            }
+            Ok(())
+        }
+        Command::Active => {
+            let mut dev = connect(cli.product_id)?;
+            let state = dev.active_state()?;
+            println!("setlist\t{}", state.setlist);
+            println!("slot\t{}", state.slot);
+            println!("name\t{}", state.name);
+            Ok(())
+        }
+        Command::Show { json, export } => {
+            let mut dev = connect(cli.product_id)?;
+            let view = dev.view()?;
+            if let Some(path) = export {
+                let podgo = dev
+                    .as_podgo_mut()
+                    .ok_or_else(|| anyhow!(".pgp export is only supported on POD Go"))?;
+                let state = podgo.active_state()?;
+                let preset = podgo.active_preset()?;
+                write_pgp(&PresetEditor::new(preset), path, &state.name)?;
+            }
+            if *json {
+                println!("{}", serde_json::to_string_pretty(&view_json(&view))?);
+            } else {
+                print_view(&view);
+            }
+            Ok(())
+        }
+        Command::Recall { setlist, slot } => {
+            let mut dev = connect(cli.product_id)?;
+            let setlist = resolve_setlist(&mut dev, setlist)?;
+            let ok = dev.change_preset(setlist as i64, *slot)?;
+            println!("{}", if ok { "recalled" } else { "failed" });
+            Ok(())
+        }
+        Command::Snapshot { index } => {
+            let mut dev = connect(cli.product_id)?;
+            let ok = dev.set_snapshot(*index)?;
+            println!("{}", if ok { "snapshot selected" } else { "failed" });
+            Ok(())
+        }
+        Command::SetParam {
+            slot,
+            index,
+            value,
+            model_slot,
+            no_send,
+        } => {
+            let mut dev = connect(cli.product_id)?;
+            let view = dev.view()?;
+            let block = view
+                .find_block(*slot)
+                .ok_or_else(|| anyhow!("no block at slot {slot}"))?;
+            let param = find_param(block, *index, *model_slot).ok_or_else(|| {
+                anyhow!("block {slot} has no parameter {index} (model slot {model_slot})")
+            })?;
+            let parsed = parse_param_value(param.kind, value)?;
+            if *no_send {
+                println!(
+                    "would set {}.{} = {}",
+                    block.model_name,
+                    param.name,
+                    param_text(parsed)
+                );
+                return Ok(());
+            }
+            let ok = send_param(&mut dev, &view, *slot, param, parsed)?;
+            println!("{}", if ok { "sent" } else { "failed" });
+            Ok(())
+        }
+        Command::Bypass {
+            slot,
+            on,
+            off,
+            no_send,
+        } => {
+            if !on && !off {
+                bail!("pass --on or --off");
+            }
+            let enabled = *on;
+            let mut dev = connect(cli.product_id)?;
+            if *no_send {
+                println!(
+                    "would set slot {slot} {}",
+                    if enabled { "on" } else { "off" }
+                );
+                return Ok(());
+            }
+            let ok = match &mut dev {
+                Connected::PodGo(podgo) => {
+                    let mut editor = PresetEditor::new(podgo.active_preset()?);
+                    editor.set_bypass(*slot, enabled)?;
+                    let blob = editor.to_blob()?;
+                    podgo.write_chain_blob(&blob, Some(editor.block_index(*slot)?))?
+                }
+                Connected::Hx(hx) => hx.set_enabled(*slot as i64, enabled)?,
+            };
+            println!("{}", if ok { "sent" } else { "failed" });
+            Ok(())
+        }
+        Command::Move { from, to, no_send } => {
+            let mut dev = connect(cli.product_id)?;
+            if *no_send {
+                println!("would move slot {from} to {to}");
+                return Ok(());
+            }
+            let ok = match &mut dev {
+                Connected::PodGo(podgo) => {
+                    let mut editor = PresetEditor::new(podgo.active_preset()?);
+                    editor.move_block(*from, *to)?;
+                    let blob = editor.to_blob()?;
+                    podgo.write_chain_blob(&blob, Some(editor.block_index(*to)?))?
+                }
+                Connected::Hx(hx) => hx.move_block(*from, *to)?,
+            };
+            println!("{}", if ok { "sent" } else { "failed" });
+            Ok(())
+        }
+        Command::Save {
+            setlist,
+            slot,
+            name,
+        } => {
+            let mut dev = connect(cli.product_id)?;
+            let setlist = resolve_setlist(&mut dev, setlist)?;
+            let ok = dev.save_preset(setlist as i64, *slot, name)?;
+            println!("{}", if ok { "saved" } else { "failed" });
+            Ok(())
+        }
+        Command::Export { path, name } => {
+            let mut dev = connect(cli.product_id)?;
+            let podgo = dev
+                .as_podgo_mut()
+                .ok_or_else(|| anyhow!(".pgp export is only supported on POD Go"))?;
+            let preset = podgo.active_preset()?;
+            write_pgp(&PresetEditor::new(preset), path, name)?;
+            Ok(())
+        }
+        Command::Import {
+            path,
+            write,
+            setlist,
+            slot,
+        } => {
+            let text = std::fs::read_to_string(path)?;
+            let pgp: Json = serde_json::from_str(&text)?;
+            let (editor, warnings) = PresetEditor::from_pgp(&pgp)?;
+            if !warnings.is_empty() {
+                eprintln!(
+                    "warnings: models outside the catalog: {}",
+                    warnings.join(", ")
+                );
+            }
+            let blob = editor.to_blob()?;
+            println!("imported {} bytes", blob.len());
+            if *write {
+                let mut dev = connect(cli.product_id)?;
+                let podgo = dev
+                    .as_podgo_mut()
+                    .ok_or_else(|| anyhow!(".pgp import is only supported on POD Go"))?;
+                let ok = podgo.write_chain_blob(&blob, Some(0))?;
+                println!("{}", if ok { "written" } else { "failed" });
+                if let (Some(setlist), Some(slot)) = (setlist, slot) {
+                    let setlist = resolve_podgo_setlist(podgo, setlist)?;
+                    let name = pgp
+                        .get("data")
+                        .and_then(|d| d.get("meta"))
+                        .and_then(|m| m.get("name"))
+                        .and_then(|n| n.as_str())
+                        .unwrap_or("Imported");
+                    let saved = podgo.save_preset(setlist as i64, *slot, name)?;
+                    println!("{}", if saved { "saved" } else { "save failed" });
+                }
+            }
+            Ok(())
+        }
+        Command::Mid { .. } => unreachable!(),
+    }
+}
+
+fn send_param(
+    dev: &mut Connected,
+    view: &PresetView,
+    slot: usize,
+    param: &ParamView,
+    value: ParamValue,
+) -> Result<bool> {
+    let block = view
+        .find_block(slot)
+        .ok_or_else(|| anyhow!("no block at slot {slot}"))?;
+    match dev {
+        Connected::PodGo(podgo) => {
+            Ok(podgo.set_param_value(block.wire, param.index as i64, value.to_value())?)
+        }
+        Connected::Hx(hx) => Ok(hx.set_param(
+            block.slot as i64,
+            param.model_slot,
+            param.index as i64,
+            value,
+        )?),
+    }
+}
+
+fn find_param(block: &BlockView, index: usize, model_slot: i64) -> Option<&ParamView> {
+    block
+        .params
+        .iter()
+        .find(|p| p.index == index && p.model_slot == model_slot)
+        .or_else(|| {
+            block.paired.as_ref().and_then(|paired| {
+                paired
+                    .params
+                    .iter()
+                    .find(|p| p.index == index && p.model_slot == model_slot)
+            })
+        })
+}
+
+fn parse_param_value(kind: ParamKind, raw: &str) -> Result<ParamValue> {
+    match kind {
+        ParamKind::Bool => match raw.to_lowercase().as_str() {
+            "on" | "true" | "1" | "yes" => Ok(ParamValue::Bool(true)),
+            "off" | "false" | "0" | "no" => Ok(ParamValue::Bool(false)),
+            _ => bail!("expected on/off for this boolean parameter, got {raw:?}"),
+        },
+        ParamKind::Int { .. } => {
+            Ok(ParamValue::Int(raw.parse().with_context(|| {
+                format!("expected integer, got {raw:?}")
+            })?))
+        }
+        ParamKind::Float { .. } => {
+            Ok(ParamValue::Float(raw.parse().with_context(|| {
+                format!("expected number, got {raw:?}")
+            })?))
+        }
+    }
+}
+
+fn resolve_setlist(dev: &mut Connected, raw: &str) -> Result<usize> {
+    if let Ok(index) = raw.parse::<usize>() {
+        return Ok(index);
+    }
+    match raw.to_lowercase().as_str() {
+        "factory" => return Ok(0),
+        "user" => return Ok(1),
+        _ => {}
+    }
+    let names = dev.list_setlists()?;
+    let needle = raw.to_lowercase();
+    names
+        .iter()
+        .position(|n| n.to_lowercase() == needle)
+        .or_else(|| {
+            names
+                .iter()
+                .position(|n| n.to_lowercase().contains(&needle))
+        })
+        .ok_or_else(|| anyhow!("unknown setlist {raw:?}; available: {names:?}"))
+}
+
+fn resolve_podgo_setlist(dev: &mut podgo_core::PodGo, raw: &str) -> Result<usize> {
+    if let Ok(index) = raw.parse::<usize>() {
+        return Ok(index);
+    }
+    match raw.to_lowercase().as_str() {
+        "factory" => return Ok(0),
+        "user" => return Ok(1),
+        _ => {}
+    }
+    let names = dev.list_setlists()?;
+    let needle = raw.to_lowercase();
+    names
+        .iter()
+        .position(|n| n.to_lowercase() == needle)
+        .or_else(|| {
+            names
+                .iter()
+                .position(|n| n.to_lowercase().contains(&needle))
+        })
+        .ok_or_else(|| anyhow!("unknown setlist {raw:?}; available: {names:?}"))
+}
+
+fn probe() -> Result<()> {
+    match list_attached() {
+        Ok(devices) if devices.is_empty() => println!("no supported Line 6 USB device attached"),
+        Ok(devices) => {
+            for d in devices {
+                println!(
+                    "USB {:04x}:{:04x}  {:<14} {}",
+                    d.vendor_id,
+                    d.product_id,
+                    d.family.label(),
+                    d.name
+                );
+            }
+        }
+        Err(e) => println!("USB scan failed: {e}"),
+    }
+    match podgo_core::midi::find_port("POD Go") {
+        Some((_, name)) => println!("MIDI {name}"),
+        None => println!("no POD Go / HX MIDI port"),
+    }
+    Ok(())
+}
+
+fn midi(command: &MidCommand, port: Option<&str>) -> Result<()> {
+    let mut out = MidiOut::new(port)?;
+    match command {
+        MidCommand::Recall { preset } => out.program_change(*preset)?,
+        MidCommand::RecallIn { setlist, preset } => {
+            out.recall(parse_midi_setlist(setlist)?, *preset)?
+        }
+        MidCommand::Snapshot { index } => out.snapshot(*index)?,
+        MidCommand::Footswitch { fs, off } => out.footswitch(*fs, !off)?,
+        MidCommand::Tap => out.tap_tempo()?,
+        MidCommand::Expression { pedal, value } => out.expression(*pedal, *value)?,
+    }
+    Ok(())
+}
+
+fn parse_midi_setlist(raw: &str) -> Result<u8> {
+    if let Ok(index) = raw.parse::<u8>() {
+        return Ok(index);
+    }
+    match raw.to_lowercase().as_str() {
+        "factory" => Ok(0),
+        "user" => Ok(1),
+        _ => bail!("MIDI CC32 needs a setlist index (0-127), factory or user"),
+    }
+}
+
+fn write_pgp(editor: &PresetEditor, path: &PathBuf, name: &str) -> Result<()> {
+    let pgp = editor.to_pgp(name)?;
+    std::fs::write(path, serde_json::to_string_pretty(&pgp)?)?;
+    println!("wrote {}", path.display());
+    Ok(())
+}
+
+fn param_text(value: ParamValue) -> String {
+    match value {
+        ParamValue::Bool(b) => b.to_string(),
+        ParamValue::Int(n) => n.to_string(),
+        ParamValue::Float(x) => format!("{x:.4}"),
+    }
+}
+
+fn print_view(view: &PresetView) {
+    println!(
+        "{}  firmware {}  tempo {}  snapshot {}",
+        view.product,
+        view.firmware,
+        view.tempo
+            .map(|t| format!("{t:.1}"))
+            .unwrap_or_else(|| "-".into()),
+        view.current_snapshot + 1
+    );
+    for section in &view.sections {
+        println!("[{}]", section.label);
+        for item in &section.items {
+            match item {
+                ChainItem::Empty { slot } => println!(" [{slot:2}] (empty)"),
+                ChainItem::Block(block) => {
+                    let state = if block.enabled { "on " } else { "off" };
+                    println!(
+                        " [{:2}] {state} {:<14} {}  (model {})",
+                        block.slot, block.category, block.model_name, block.model_id
+                    );
+                    let params: Vec<String> = block
+                        .params
+                        .iter()
+                        .map(|p| format!("{}={}", p.name, param_text(p.value)))
+                        .collect();
+                    if !params.is_empty() {
+                        println!("      {}", params.join("  "));
+                    }
+                    if let Some(paired) = &block.paired {
+                        println!("      + cab: {}", paired.name);
+                        let params: Vec<String> = paired
+                            .params
+                            .iter()
+                            .map(|p| format!("{}={}", p.name, param_text(p.value)))
+                            .collect();
+                        if !params.is_empty() {
+                            println!("        {}", params.join("  "));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for (i, snap) in view.snapshots.iter().enumerate() {
+        println!(
+            "snap {} {} {:?} tempo {}",
+            i + 1,
+            if snap.valid { "valid" } else { "empty" },
+            snap.name,
+            snap.tempo
+                .map(|t| format!("{t:.1}"))
+                .unwrap_or_else(|| "-".into())
+        );
+    }
+    if !view.input_params.is_empty() {
+        let params: Vec<String> = view
+            .input_params
+            .iter()
+            .map(|p| format!("{}={}", p.name, param_text(p.value)))
+            .collect();
+        println!("input : {}", params.join("  "));
+    }
+    if !view.output_params.is_empty() {
+        let params: Vec<String> = view
+            .output_params
+            .iter()
+            .map(|p| format!("{}={}", p.name, param_text(p.value)))
+            .collect();
+        println!("output: {}", params.join("  "));
+    }
+}
+
+fn param_kind_json(kind: ParamKind) -> Json {
+    match kind {
+        ParamKind::Bool => json!("bool"),
+        ParamKind::Int { min, max } => json!({"kind": "int", "min": min, "max": max}),
+        ParamKind::Float { min, max } => json!({"kind": "float", "min": min, "max": max}),
+    }
+}
+
+fn param_value_json(value: ParamValue) -> Json {
+    match value {
+        ParamValue::Bool(b) => json!(b),
+        ParamValue::Int(n) => json!(n),
+        ParamValue::Float(x) => json!(x),
+    }
+}
+
+fn params_json(params: &[ParamView]) -> Vec<Json> {
+    params
+        .iter()
+        .map(|p| {
+            json!({
+                "index": p.index,
+                "model_slot": p.model_slot,
+                "name": p.name,
+                "value": param_value_json(p.value),
+                "kind": param_kind_json(p.kind),
+            })
+        })
+        .collect()
+}
+
+fn view_json(view: &PresetView) -> Json {
+    let sections: Vec<Json> = view
+        .sections
+        .iter()
+        .map(|section| {
+            let items: Vec<Json> = section
+                .items
+                .iter()
+                .map(|item| match item {
+                    ChainItem::Empty { slot } => json!({"empty": true, "slot": slot}),
+                    ChainItem::Block(block) => json!({
+                        "slot": block.slot,
+                        "wire": block.wire,
+                        "model_id": block.model_id,
+                        "model": block.model_name,
+                        "category": block.category,
+                        "category_key": block.category_key,
+                        "enabled": block.enabled,
+                        "params": params_json(&block.params),
+                        "paired": block.paired.as_ref().map(|paired| json!({
+                            "model_id": paired.model_id,
+                            "model": paired.name,
+                            "params": params_json(&paired.params),
+                        })),
+                    }),
+                })
+                .collect();
+            json!({
+                "path": section.path,
+                "branch": section.branch,
+                "label": section.label,
+                "items": items,
+            })
+        })
+        .collect();
+    json!({
+        "family": match view.family { Family::PodGo => "podgo", Family::Hx => "hx" },
+        "product": view.product,
+        "firmware": view.firmware,
+        "tempo": view.tempo,
+        "current_snapshot": view.current_snapshot,
+        "snapshots": view.snapshots.iter().enumerate().map(|(i, s)| json!({
+            "index": i, "name": s.name, "valid": s.valid, "tempo": s.tempo,
+        })).collect::<Vec<_>>(),
+        "sections": sections,
+        "input_params": params_json(&view.input_params),
+        "output_params": params_json(&view.output_params),
+    })
+}

@@ -1,0 +1,149 @@
+# OpenPODGo — Rust rewrite (POD Go + HX / Helix)
+
+Cross-platform editor for Line 6 POD Go and the HX / Helix family, for
+Linux, Windows and macOS. One Rust core, a `podgo` CLI and an `egui`
+desktop app (`podgo-gui`). It talks to the pedals directly over USB (no
+POD Go Edit / HX Edit, no libusb), decodes and edits the active preset,
+saves to flash and sends MIDI.
+
+The Python implementation in the parent directory is the reference for the
+POD Go protocol; HX support uses the vendored MIT-licensed `hx-proto` /
+`hx-usb` crates from TonePush. See `PARITY-CONTRACT.md`, `PORTING.md`,
+`ALTERNATIVES.md` and `THIRD_PARTY_NOTICES.md`.
+
+## Supported devices
+
+| Family | Product | USB PID | Notes |
+|---|---|---|---|
+| POD Go | POD Go | `0x4247` | full editor, `.pgp` import/export, footswitch/controller edits |
+| HX / Helix | HX Stomp | `0x4246` | full preset list/read/edit/save |
+| HX / Helix | HX Stomp XL | `0x4253` | full preset list/read/edit/save |
+| HX / Helix | HX Effects | `0x4245` | full preset list/read/edit/save |
+| HX / Helix | Helix Floor | `0x4248` | two signal paths, 8 setlists |
+| HX / Helix | Helix Rack | `0x4249` | full preset list/read/edit/save |
+| HX / Helix | Helix LT | `0x424A` | full preset list/read/edit/save |
+
+HX One and StompStation are not supported (different editors/protocols).
+Only one process can hold the vendor USB interface: close HX Edit / the app
+before running the CLI, and vice versa.
+
+## Build
+
+```bash
+cd rust
+cargo build --release       # target/release/podgo, target/release/podgo-gui
+```
+
+Requirements: Rust 1.87+. Linux needs an X11/Wayland session for the GUI;
+no extra native libraries are needed for USB (`nusb`) or MIDI (`midir`).
+
+## Install udev rule (Linux)
+
+```bash
+sudo cp ../99-podgo.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules && sudo udevadm trigger
+```
+
+Replug the pedal.
+
+## CLI
+
+```bash
+podgo probe                              # attached Line 6 devices + MIDI ports
+podgo info                               # identity, firmware, active preset
+podgo setlists                           # setlists (e.g. Factory, User or 8 HX banks)
+podgo presets --setlist 0                # setlist index, name, factory or user
+podgo active
+podgo show                               # decoded chain, parameters, snapshots
+podgo show --json
+podgo show --export preset.pgp           # POD Go only
+podgo recall --setlist user 12
+podgo snapshot 2
+podgo set-param 1 0 0.75                 # slot, param index, value (on/off for bools)
+podgo bypass 1 --off
+podgo move 1 3
+podgo save --setlist user 12 "My Preset"
+podgo export preset.pgp                  # POD Go only
+podgo import preset.pgp                  # offline validation, POD Go only
+podgo import preset.pgp --write --setlist user --slot 12
+podgo mid recall 12                      # Program Change in active setlist
+podgo mid recall-in --setlist user 12    # CC32 + PC
+podgo mid snapshot 2
+podgo mid fs 3
+podgo mid tap
+```
+
+Pick a device when several are attached with the global
+`--product-id 0x4246` option. `show` prints one line per block with its
+slot, model, category and `name=value` parameters; `show --json` carries
+the device-neutral `PresetView`. Slots are the numbers `show` prints:
+POD Go chain slots (blocks only) and HX flattened slot positions
+(including path 2, which starts at position 10).
+
+`set-param` parses the value by the parameter's catalog kind: `on`/`off`
+for Bool, integer for selectors, decimal for floats. HX Amp+Cab cab
+parameters use `--model-slot 1`.
+
+## GUI
+
+```bash
+podgo-gui
+```
+
+- **Top bar:** Scan / device selector / Connect, family badge, Reload,
+  Write chain (POD Go), Save, snapshots with names, active setlist/slot.
+- **Presets panel:** setlist selector, Filter, row selection and
+  double-click recall; the active preset is highlighted.
+- **Signal chain:** category-coloured block cards with on/bypassed state;
+  HX shows Path 1 / Path 2 and split upper/lower lanes separately. Select
+  a block to edit it.
+- **Inspector:** Enable toggle, Up/Down move within its lane, Change model
+  (filtered by category), Clear, parameter sliders/checkboxes/drag values
+  with per-parameter Send, Amp+Cab cab parameters, and for POD Go: bypass
+  switch assignment with label/LED colour, controller min/max/delete, and
+  Input/Output parameters.
+- **Bottom bar:** Undo/Redo (POD Go), save setlist/slot/name/Save,
+  `.pgp` export/import (works offline for POD Go previews), compact status
+  and a Log window.
+
+USB runs on a worker thread, so the window never blocks on a bulk
+transfer. POD Go also opens the event channel; knob/footswitch changes
+reload the view when there are no unsaved local edits. HX uses Reload
+(notification bursts are handled inside `hx-usb`).
+
+### Family differences in the GUI
+
+- POD Go: local edit buffer (`PresetEditor`), `.pgp` import/export,
+  footswitch/controller editing, Input/Output parameters, live event
+  sync. Save sends the pending chain blob first.
+- HX / Helix: edits are sent live (per parameter, bypass, model, clear,
+  move). Save commits the edit buffer to flash. No `.hlx` JSON
+  import/export, no undo/redo, no add-to-empty-slot, no controller /
+  footswitch assignment UI yet, and Amp+Cab model replacement is not
+  offered (its parameters are editable).
+
+## Tests
+
+```bash
+cd rust
+cargo test --workspace
+cargo clippy -p podgo-core -p podgo-cli -p podgo-gui --all-targets -- -D warnings
+cargo fmt -p podgo-core -p podgo-cli -p podgo-gui -- --check
+```
+
+Offline only:
+
+- POD Go fixtures in `../tests/fixtures/` (real captures): l6-helix
+  decode/rebuild, `.pgp` round-trips, editor mutations.
+- HX: the real HX Stomp `preset.bin` fixture via `hx-proto`, the
+  vendored `hx-proto`/`hx-usb` round-trip and replay suites, plus
+  `hx_view` projection and catalog checks.
+
+Hardware verification (real handshake, write pacing, preset save/recall
+and `.pgp`/`.hlx` round-trips into the editors) is manual; see
+`PARITY-CONTRACT.md` §Verification gaps.
+
+## Credits / license
+
+MIT. HX protocol code and catalog data are ported from MIT projects; see
+`THIRD_PARTY_NOTICES.md` and `vendor/tonepush/LICENSE`.

@@ -1,0 +1,41 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/podgo-core",
+    "crates/podgo-cli",
+    "crates/podgo-gui",
+    "vendor/tonepush/crates/hx-proto",
+    "vendor/tonepush/crates/hx-usb",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.87"
+license = "MIT"
+description = "Cross-platform Rust editor for the Line 6 POD Go and HX / Helix family"
+
+[workspace.dependencies]
+podgo-core = { path = "crates/podgo-core" }
+hx-proto = { path = "vendor/tonepush/crates/hx-proto" }
+hx-usb = { path = "vendor/tonepush/crates/hx-usb" }
+nusb = "0.2.9"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+thiserror = "2.0.21"
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+midir = "0.11.2"
+log = "0.4"
+env_logger = "0.11"
+eframe = { version = "0.38.0", default-features = false, features = [
+    "default_fonts",
+    "glow",
+    "wayland",
+    "x11",
+] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
