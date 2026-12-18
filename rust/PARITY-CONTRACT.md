@@ -65,8 +65,8 @@ behaviour is inherited from that library, not re-derived here.
   equivalence, `.pgp` round-trips, packet tests, editor tests, catalog
   tests; HX fixture projection/catalog tests; vendored `hx-proto` (2
   tests + roundtrip) and `hx-usb` (117 unit tests + replay/device tests).
-- `cargo clippy -p podgo-core -p podgo-cli -p podgo-gui --all-targets --
-  -D warnings` and `cargo fmt -p ... -- --check`.
+- `cargo clippy -p podgo-core -p podgo --all-targets -- -D warnings` and
+  `cargo fmt -p ... -- --check`; `cargo check -p podgo --no-default-features`.
 - `python -m pytest` from the repository root still passes (source
   reference untouched).
 - Offline GUI run under Xvfb: launch, import `spec02_a.pgp`, inspect
@@ -75,8 +75,9 @@ behaviour is inherited from that library, not re-derived here.
 
 ## 5. End state and seam
 
-End state **A (replacement)**: standalone `podgo` and `podgo-gui`
-binaries; no PyO3, no Python import. HX code is vendored under
+End state **A (replacement)**: one standalone `podgo` binary (CLI + GUI
+behind the default `gui` feature, or CLI-only with `--no-default-features`);
+no PyO3, no Python import. HX code is vendored under
 `rust/vendor/tonepush/` as source path dependencies (not a system
 service). The Python tree stays as the POD Go reference until the
 hardware checklist is signed off; cut-over deletes it.

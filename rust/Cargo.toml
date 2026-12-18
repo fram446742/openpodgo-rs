@@ -2,8 +2,7 @@
 resolver = "3"
 members = [
     "crates/podgo-core",
-    "crates/podgo-cli",
-    "crates/podgo-gui",
+    "crates/podgo",
     "vendor/tonepush/crates/hx-proto",
     "vendor/tonepush/crates/hx-usb",
 ]

@@ -1,5 +1,5 @@
 [package]
-name = "podgo-gui"
+name = "podgo"
 description.workspace = true
 version.workspace = true
 edition.workspace = true
@@ -7,13 +7,18 @@ rust-version.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "podgo-gui"
+name = "podgo"
 path = "src/main.rs"
+
+[features]
+default = ["gui"]
+gui = ["dep:eframe"]
 
 [dependencies]
 podgo-core.workspace = true
 anyhow.workspace = true
-eframe.workspace = true
+clap.workspace = true
+eframe = { workspace = true, optional = true }
 serde_json.workspace = true
 log.workspace = true
 env_logger.workspace = true

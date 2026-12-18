@@ -19,12 +19,13 @@ not: Linux.
 
 ## Rust rewrite (Linux / Windows / macOS)
 
-`rust/` contains a cross-platform rewrite: one Rust core (`podgo-core`), a
-`podgo` CLI and an egui desktop app for **both families**: POD Go and the
-HX / Helix family (HX Stomp, HX Stomp XL, HX Effects, Helix Floor, Helix Rack,
-Helix LT). It uses `nusb` for USB (no libusb), `midir` for MIDI and
-egui/eframe for the GUI. HX support uses the vendored MIT `hx-proto` and
-`hx-usb` crates from TonePush. Build and usage: [`rust/README.md`](rust/README.md).
+`rust/` contains a cross-platform rewrite: one Rust core (`podgo-core`) and
+one `podgo` binary (CLI + egui GUI, default `gui` feature) for **both
+families**: POD Go and the HX / Helix family (HX Stomp, HX Stomp XL, HX
+Effects, Helix Floor, Helix Rack, Helix LT). It uses `nusb` for USB (no
+libusb), `midir` for MIDI and egui/eframe for the GUI. HX support uses the
+vendored MIT `hx-proto` and `hx-usb` crates from TonePush. Build and usage:
+[`rust/README.md`](rust/README.md).
 The Python implementation remains the reference for POD Go; see
 [`rust/PARITY-CONTRACT.md`](rust/PARITY-CONTRACT.md),
 [`rust/PORTING.md`](rust/PORTING.md) and

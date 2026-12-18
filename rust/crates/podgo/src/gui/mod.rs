@@ -35,8 +35,7 @@ const GOOD: Color32 = Color32::from_rgb(112, 201, 143);
 const WARN: Color32 = Color32::from_rgb(242, 184, 92);
 const ERROR: Color32 = Color32::from_rgb(240, 108, 108);
 
-fn main() -> eframe::Result<()> {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+pub(crate) fn run() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1240.0, 820.0])

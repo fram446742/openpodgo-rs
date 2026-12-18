@@ -16,8 +16,8 @@ Reviewer-facing notes for `rust/`. The behaviour contract is
 | `src/openpodgo/catalog.py` + `data/*.json` | `crates/podgo-core/src/catalog.rs` + `data/` |
 | `src/openpodgo/device.py` | `crates/podgo-core/src/device.rs` |
 | `src/openpodgo/midi.py` | `crates/podgo-core/src/midi.rs` (`midir`) |
-| `src/openpodgo/ui/` | `crates/podgo-gui/` (egui) |
-| `tools/*.py` | `crates/podgo-cli/` |
+| `src/openpodgo/ui/` | `crates/podgo/src/gui/` (egui) |
+| `tools/*.py` | `crates/podgo/src/cli.rs` |
 
 ## Correspondence — HX / Helix
 
@@ -28,7 +28,7 @@ Reviewer-facing notes for `rust/`. The behaviour contract is
 | openhx `blocks/catalog.rs` (from helix_usb) | `crates/podgo-core/data/hx_models.json` + `hx_catalog.rs` (MIT, attributed) |
 | openhx device profiles (HX Stomp/XL/Helix Floor) | `hx_proto::profile_for` in vendored crate (six HX devices) |
 | new app layer | `hx.rs` (wrapper), `line6.rs` (detection), `view.rs` (`hx_view`) |
-| GUI (POD Go only reference) | same `podgo-gui` renderer via shared `PresetView` |
+| GUI (POD Go only reference) | same GUI renderer in `crates/podgo/src/gui/` via shared `PresetView` |
 
 ## Intended divergences
 
@@ -51,6 +51,10 @@ Reviewer-facing notes for `rust/`. The behaviour contract is
   save command, so Save no longer requires a separate Write chain click.
 - **Offline `.pgp` preview** is allowed in the GUI (Import works without a
   pedal; Send/Save report not connected).
+- **Single binary**: `podgo` is both CLI and GUI. `gui` is a default Cargo
+  feature; `podgo`/`podgo gui` open the GUI, `podgo <command>` runs the CLI,
+  and `--no-default-features` builds a CLI-only binary. `devices` replaces
+  the old `probe` command name so it reads naturally for both families.
 
 ## Quirks kept intact
 
@@ -69,9 +73,10 @@ Reviewer-facing notes for `rust/`. The behaviour contract is
 ```bash
 cd rust
 cargo test --workspace
-cargo clippy -p podgo-core -p podgo-cli -p podgo-gui --all-targets -- -D warnings
-cargo fmt -p podgo-core -p podgo-cli -p podgo-gui -- --check
-cargo build --workspace
+cargo clippy -p podgo-core -p podgo --all-targets -- -D warnings
+cargo fmt -p podgo-core -p podgo -- --check
+cargo check -p podgo --no-default-features
+cargo build -p podgo
 ```
 
 ```bash

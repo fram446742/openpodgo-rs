@@ -21,15 +21,16 @@ pub struct MidiOut {
     conn: MidiOutputConnection,
 }
 
-pub fn find_port(hint: &str) -> Option<(usize, String)> {
-    let out = MidiOutput::new("podgo-probe").ok()?;
-    let ports = out.ports();
-    ports.iter().enumerate().find_map(|(i, p)| {
-        let name = out.port_name(p).ok()?;
-        name.to_lowercase()
-            .contains(&hint.to_lowercase())
-            .then_some((i, name))
-    })
+pub fn list_output_ports() -> Result<Vec<String>> {
+    let out = MidiOutput::new("podgo")
+        .map_err(|e| Error::Midi(format!("cannot create MIDI client: {e}")))?;
+    let mut names: Vec<String> = out
+        .ports()
+        .into_iter()
+        .filter_map(|port| out.port_name(&port).ok())
+        .collect();
+    names.sort();
+    Ok(names)
 }
 
 impl MidiOut {

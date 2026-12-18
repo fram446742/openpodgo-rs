@@ -29,13 +29,16 @@ struct Cli {
     #[arg(long, global = true)]
     product_id: Option<u16>,
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
 enum Command {
+    /// Open the graphical editor.
+    #[cfg(feature = "gui")]
+    Gui,
     /// List attached Line 6 USB devices and MIDI ports.
-    Probe,
+    Devices,
     /// Device identity, firmware and active preset.
     Info,
     /// Setlist names.
@@ -155,13 +158,6 @@ enum MidCommand {
     },
 }
 
-fn main() {
-    if let Err(e) = run() {
-        eprintln!("error: {e:#}");
-        std::process::exit(1);
-    }
-}
-
 fn connect(product_id: Option<u16>) -> Result<Connected> {
     let attached = list_attached()?;
     let chosen = match product_id {
@@ -176,16 +172,38 @@ fn connect(product_id: Option<u16>) -> Result<Connected> {
     Connected::open_detected(chosen).with_context(|| format!("open {}", chosen.name))
 }
 
-fn run() -> Result<()> {
+pub(crate) fn run() -> Result<()> {
     let cli = Cli::parse();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(&cli.log)).init();
 
-    if let Command::Mid { command } = &cli.command {
+    #[cfg(feature = "gui")]
+    if cli
+        .command
+        .as_ref()
+        .is_none_or(|command| matches!(command, Command::Gui))
+    {
+        return crate::gui::run().map_err(|e| anyhow!("GUI error: {e}"));
+    }
+
+    #[cfg(not(feature = "gui"))]
+    if cli.command.is_none() {
+        use clap::CommandFactory;
+        Cli::command().print_help()?;
+        println!();
+        return Ok(());
+    }
+
+    let command = cli
+        .command
+        .as_ref()
+        .expect("command present after GUI and no-command handling");
+
+    if let Command::Mid { command } = command {
         return midi(command, cli.midi_port.as_deref());
     }
 
-    match &cli.command {
-        Command::Probe => probe(),
+    match command {
+        Command::Devices => devices(),
         Command::Info => {
             let mut dev = connect(cli.product_id)?;
             let state = dev.active_state()?;
@@ -404,6 +422,8 @@ fn run() -> Result<()> {
             Ok(())
         }
         Command::Mid { .. } => unreachable!(),
+        #[cfg(feature = "gui")]
+        Command::Gui => unreachable!(),
     }
 }
 
@@ -509,7 +529,7 @@ fn resolve_podgo_setlist(dev: &mut podgo_core::PodGo, raw: &str) -> Result<usize
         .ok_or_else(|| anyhow!("unknown setlist {raw:?}; available: {names:?}"))
 }
 
-fn probe() -> Result<()> {
+fn devices() -> Result<()> {
     match list_attached() {
         Ok(devices) if devices.is_empty() => println!("no supported Line 6 USB device attached"),
         Ok(devices) => {
@@ -525,9 +545,14 @@ fn probe() -> Result<()> {
         }
         Err(e) => println!("USB scan failed: {e}"),
     }
-    match podgo_core::midi::find_port("POD Go") {
-        Some((_, name)) => println!("MIDI {name}"),
-        None => println!("no POD Go / HX MIDI port"),
+    match podgo_core::midi::list_output_ports() {
+        Ok(ports) if ports.is_empty() => println!("no MIDI output ports"),
+        Ok(ports) => {
+            for name in ports {
+                println!("MIDI {name}");
+            }
+        }
+        Err(e) => println!("MIDI scan failed: {e}"),
     }
     Ok(())
 }

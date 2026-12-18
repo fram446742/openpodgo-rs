@@ -1,10 +1,10 @@
 # OpenPODGo — Rust rewrite (POD Go + HX / Helix)
 
 Cross-platform editor for Line 6 POD Go and the HX / Helix family, for
-Linux, Windows and macOS. One Rust core, a `podgo` CLI and an `egui`
-desktop app (`podgo-gui`). It talks to the pedals directly over USB (no
-POD Go Edit / HX Edit, no libusb), decodes and edits the active preset,
-saves to flash and sends MIDI.
+Linux, Windows and macOS. One Rust core and one `podgo` binary: CLI plus
+an `egui` desktop app (default `gui` feature). It talks to the pedals
+directly over USB (no POD Go Edit / HX Edit, no libusb), decodes and edits
+the active preset, saves to flash and sends MIDI.
 
 The Python implementation in the parent directory is the reference for the
 POD Go protocol; HX support uses the vendored MIT-licensed `hx-proto` /
@@ -31,8 +31,13 @@ before running the CLI, and vice versa.
 
 ```bash
 cd rust
-cargo build --release       # target/release/podgo, target/release/podgo-gui
+cargo build --release -p podgo                      # one binary: CLI + GUI
+cargo build --release -p podgo --no-default-features  # CLI only, no eframe
 ```
+
+The default build is a single `target/release/podgo`; `gui` is an optional
+feature (`default = ["gui"]`). Headless builds with `--no-default-features`
+drop eframe and `podgo` without arguments prints the CLI help.
 
 Requirements: Rust 1.87+. Linux needs an X11/Wayland session for the GUI;
 no extra native libraries are needed for USB (`nusb`) or MIDI (`midir`).
@@ -49,7 +54,7 @@ Replug the pedal.
 ## CLI
 
 ```bash
-podgo probe                              # attached Line 6 devices + MIDI ports
+podgo devices                            # attached Line 6 devices + MIDI ports
 podgo info                               # identity, firmware, active preset
 podgo setlists                           # setlists (e.g. Factory, User or 8 HX banks)
 podgo presets --setlist 0                # setlist index, name, factory or user
@@ -87,7 +92,8 @@ parameters use `--model-slot 1`.
 ## GUI
 
 ```bash
-podgo-gui
+podgo          # opens the GUI (default build)
+podgo gui      # explicit GUI command
 ```
 
 - **Top bar:** Scan / device selector / Connect, family badge, Reload,
@@ -127,8 +133,9 @@ reload the view when there are no unsaved local edits. HX uses Reload
 ```bash
 cd rust
 cargo test --workspace
-cargo clippy -p podgo-core -p podgo-cli -p podgo-gui --all-targets -- -D warnings
-cargo fmt -p podgo-core -p podgo-cli -p podgo-gui -- --check
+cargo clippy -p podgo-core -p podgo --all-targets -- -D warnings
+cargo fmt -p podgo-core -p podgo -- --check
+cargo check -p podgo --no-default-features
 ```
 
 Offline only:

@@ -2111,11 +2111,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "podgo-cli"
+name = "podgo"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "eframe",
  "env_logger",
  "log",
  "podgo-core",
@@ -2134,18 +2135,6 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "podgo-gui"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "eframe",
- "env_logger",
- "log",
- "podgo-core",
- "serde_json",
 ]
 
 [[package]]
