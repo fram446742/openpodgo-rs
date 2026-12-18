@@ -29,7 +29,8 @@ htmlcov/
 # Reverse-engineering captures and device data — local only, not published.
 # (Personal presets, USB packet captures, full device backups, official dumps.)
 # The small, sanitized test fixtures live under tests/fixtures/ and ARE tracked.
-/captures/
+ /captures/
+ /backups/
 
 # Stray local artifacts
 /image.png

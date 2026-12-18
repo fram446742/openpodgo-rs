@@ -40,4 +40,11 @@ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
 AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+ SOFTWARE.
+
+## Cargo dependencies
+
+All crates are used under their own licenses from crates.io (MIT/Apache-2.0),
+including `nusb`, `midir`, `egui`/`eframe`, `clap`, `serde`, `flate2`, `rfd`,
+`anyhow`, `thiserror`, `log`, `env_logger`. No vendored source from these
+crates is committed beyond `rust/vendor/tonepush/`.

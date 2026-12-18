@@ -181,6 +181,10 @@ enum Action {
     OpenPicker {
         slot: usize,
     },
+    RevertModel {
+        slot: usize,
+        model_id: i64,
+    },
     PodgoSwitchAssign {
         slot: usize,
         target: Option<String>,
@@ -257,6 +261,7 @@ struct App {
     show_tempo: bool,
     tempo_edit: f32,
     clipboard_pgp: Option<serde_json::Value>,
+    model_revert: Option<(usize, i64)>,
 }
 
 impl App {
@@ -301,6 +306,7 @@ impl App {
             show_tempo: false,
             tempo_edit: 120.0,
             clipboard_pgp: None,
+            model_revert: None,
         }
     }
 
@@ -467,6 +473,7 @@ impl App {
                 self.editor = Some(editor);
                 self.selected_block = None;
                 self.fs_block = None;
+                self.model_revert = None;
                 self.sync_podgo_view();
                 self.dirty = true;
                 if warnings.is_empty() {
@@ -522,6 +529,7 @@ impl App {
                     self.dirty = false;
                     self.picker_slot = None;
                     self.fs_block = None;
+                    self.model_revert = None;
                     self.log(format!("Connected {} ({})", name, family.label()));
                     self.log(format!("USB device {:04x}:{:04x}", 0x0e41, product_id));
                 }
@@ -547,6 +555,7 @@ impl App {
                     if self.family == Some(Family::PodGo) {
                         self.editor = Some(PresetEditor::new(preset));
                         self.sync_podgo_view();
+                        self.model_revert = None;
                     }
                 }
                 Ev::View(view) => {
@@ -720,6 +729,40 @@ impl App {
                 self.picker_slot = Some(slot);
                 self.picker_search.clear();
             }
+            Action::RevertModel { slot, model_id } => match self.family {
+                Some(Family::PodGo) => {
+                    let Some(name) = catalog::catalog()
+                        .by_wire(model_id)
+                        .map(|info| info.name.clone())
+                    else {
+                        self.log(format!("error: model {model_id} is not in the catalog"));
+                        return;
+                    };
+                    let Some(editor) = self.editor.as_mut() else {
+                        return;
+                    };
+                    if let Err(error) = editor.swap_model(slot, &name) {
+                        self.log(format!("revert model failed: {error}"));
+                        return;
+                    }
+                    let wire = editor.block_index(slot).ok();
+                    self.send_podgo_blob(wire);
+                    self.sync_podgo_view();
+                    self.dirty = true;
+                    self.model_revert = None;
+                    self.log(format!("reverted model to {name}"));
+                }
+                Some(Family::Hx) => {
+                    let Ok(model) = u32::try_from(model_id) else {
+                        self.log("error: invalid revert model id");
+                        return;
+                    };
+                    self.send(Cmd::SetModel { slot, model });
+                    self.dirty = true;
+                    self.model_revert = None;
+                }
+                None => {}
+            },
             Action::PodgoSwitchAssign { slot, target } => {
                 let Some(editor) = self.editor.as_mut() else {
                     return;
@@ -827,10 +870,12 @@ impl App {
         let Some(editor) = self.editor.as_mut() else {
             return;
         };
+        let previous = editor.model_id(slot);
         if let Err(e) = editor.swap_model(slot, name) {
             self.log(format!("model change failed: {e}"));
             return;
         }
+        self.model_revert = previous.map(|id| (slot, id));
         let wire = editor.block_index(slot).ok();
         self.send_podgo_blob(wire);
         self.sync_podgo_view();
@@ -1435,6 +1480,9 @@ impl App {
         ui.add_space(4.0);
 
         let mut enabled = block.enabled;
+        let revert = self
+            .model_revert
+            .filter(|(revert_slot, _)| *revert_slot == block.slot);
         ui.horizontal(|ui| {
             if ui.checkbox(&mut enabled, "Enabled").changed() {
                 actions.push(Action::SetEnabled {
@@ -1471,6 +1519,14 @@ impl App {
             });
             if ui.button("Clear").clicked() {
                 actions.push(Action::Clear { slot: block.slot });
+            }
+            if let Some((_, model_id)) = revert {
+                if ui.button("Revert model").clicked() {
+                    actions.push(Action::RevertModel {
+                        slot: block.slot,
+                        model_id,
+                    });
+                }
             }
         });
 
@@ -1946,6 +2002,7 @@ impl App {
         let mut chosen: Option<PickerTarget> = None;
         let mut search = self.picker_search.clone();
         let current_name = block.model_name.clone();
+        let previous_model_id = block.model_id;
         egui::Window::new("Change model")
             .open(&mut open)
             .collapsible(false)
@@ -1997,6 +2054,7 @@ impl App {
             match target {
                 PickerTarget::PodGoName(name) => self.podgo_pick_model(slot, &name),
                 PickerTarget::HxModel(model) => {
+                    self.model_revert = Some((slot, previous_model_id));
                     self.send(Cmd::SetModel { slot, model });
                     self.dirty = true;
                     self.selected_block = Some(slot);
@@ -2201,6 +2259,7 @@ impl App {
                 }
                 self.editor = Some(editor);
                 self.selected_block = None;
+                self.model_revert = None;
                 self.sync_podgo_view();
                 self.dirty = true;
                 if warnings.is_empty() {

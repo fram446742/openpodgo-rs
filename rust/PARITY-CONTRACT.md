@@ -14,13 +14,17 @@ behaviour is inherited from that library, not re-derived here.
   blocks, parameters, snapshots, metadata for `tests/fixtures/`
   (`spec02_knob.bin`, `spec02_preset2.bin`, `spec02_obj22_blob.bin`).
 - **Editor**: in-memory mutations (`set_param`, `set_bypass`, `move_block`,
-  `swap_model`, I/O parameters, footswitch assignments, controller
-  min/max) and `.pgp` import/export (`spec02_a.pgp`,
+  `swap_model`, snapshot rename, I/O parameters, footswitch assignments,
+  controller min/max) and `.pgp` import/export (`spec02_a.pgp`,
   `spec02_preset2.pgp`).
 - **Wire bytes**: handshake, preset stream, chunk requests, write
   channel, event channel, vendor opens.
+- **Backups**: official `.pgb` AF6L decode/re-encode, metadata
+  inspection, IR extraction, per-preset `.pgp` export.
 - **GUI**: feature coverage, not widget parity: chain/params/I/O/
-  snapshots/footswitch/controller/save/pgp.
+  snapshots/footswitch/controller/save/pgp, official control labels,
+  drag/drop, shortcuts, native dialogs, Bypass & Controllers overview,
+  copy/paste, revert model.
 
 ### HX / Helix (reference: vendored TonePush crates)
 
@@ -31,19 +35,26 @@ behaviour is inherited from that library, not re-derived here.
   detection for the six supported HX USB product IDs, setlists/preset
   list, active info, read active preset, view projection into the shared
   `PresetView`, typed parameter send, bypass, model change, clear, move,
-  snapshot, save, recall, catalog lookup.
+  snapshot, save, recall, catalog lookup, preset/snapshot rename, tempo,
+  switch metadata, IR list/read/prepare/upload/clear/rename, full backup
+  bundle capture/restore.
+- **CLI**: POD Go-common commands plus HX-only rename/switch/IR/backup
+  commands and WAV interchange.
 - **GUI**: same renderer as POD Go for chain/params/snapshots; POD Go-only
-  panels are hidden for HX.
+  panels are hidden for HX. HX rename preset/snapshot and tempo dialogs.
 
 ## 2. Acceptable differences
 
 - Log wording, thread timing, GUI layout/theme.
-- JSON key order/formatting.
+- JSON key order/formatting; PGB zlib bytes from `flate2` may differ in
+  length from Python's zlib while decoding to identical records.
 - Verbose debug representations.
 - POD Go's object-14 "edited" detection stays conservative `false`
   (formula unconfirmed in the source).
 - HX uses TonePush's protocol API; its error wording and internal
   bookkeeping are not mirrored in a separate implementation.
+- Native file dialogs (`rfd`) are a GUI convenience; path-based
+  import/export still works offline.
 
 ## 3. Not acceptable
 
@@ -58,19 +69,28 @@ behaviour is inherited from that library, not re-derived here.
 - HX wrapper must address blocks by flattened slot position and params by
   key `26` model slot (0 primary, 1 cab), key `28` index, typed key `119`
   value; writes go through `hx-usb` commands.
+- PGB AF6L header/footer framing and tags: header magic/version/footer
+  offset/count; records 36 B with tag + 8 u32; `IDGP`/`CSED`/`MNLS` raw,
+  `BOLG`/`SDMU`/setlists/IRs zlib level 9; tags `LS00`/`LS01` and
+  `I000`..`I07F` stored as little-endian 4CC bytes.
 
 ## 4. How parity is measured
 
 - `cargo test --workspace`: POD Go fixture corpus, blob rebuild
-  equivalence, `.pgp` round-trips, packet tests, editor tests, catalog
-  tests; HX fixture projection/catalog tests; vendored `hx-proto` (2
-  tests + roundtrip) and `hx-usb` (117 unit tests + replay/device tests).
+  equivalence, `.pgp` round-trips, packet/editor/catalog tests, control
+  label/alias tests, WAV codec tests, PGB AF6L encode/decode/export tests;
+  HX fixture projection/catalog tests; vendored `hx-proto` (2 tests +
+  roundtrip) and `hx-usb` (117 unit tests + replay/device tests).
 - `cargo clippy -p podgo-core -p podgo --all-targets -- -D warnings` and
   `cargo fmt -p ... -- --check`; `cargo check -p podgo --no-default-features`.
 - `python -m pytest` from the repository root still passes (source
   reference untouched).
 - Offline GUI run under Xvfb: launch, import `spec02_a.pgp`, inspect
-  rendered chain/params, profiles, and snapshot strip.
+  rendered chain/params, profiles, and snapshot strip; drag/drop reorder,
+  double-click bypass, snapshot rename dialog, Bypass & Controllers panel.
+- Official `.pgb` corpus (13 files, external): `pgb inspect/verify` pass;
+  repack keeps decoded records byte-identical; `pgb export-pgp` loads in
+  both the Rust and Python reference parsers.
 - Hardware-only behaviour is manual (see §7).
 
 ## 5. End state and seam
@@ -88,22 +108,31 @@ hardware checklist is signed off; cut-over deletes it.
   tag without Qt events).
 - `amidi -S` subprocess handling: replaced by `midir`.
 - Object 14 checksum comparison (RE-blocked).
-- HX `.hlx` JSON import/export, add-block-to-empty-slot, rename
-  preset/snapshot, controller/footswitch assignment UI, backup/IR UI,
-  and Amp+Cab pair replacement in the GUI. (The vendored `hx-usb` crate
-  already implements many of these at library level; the app does not
-  expose them yet.)
+- HX `.hlx` JSON import/export, add-block-to-empty-slot, controller /
+  footswitch assignment UI, and Amp+Cab pair replacement in the GUI. The
+  CLI exposes rename preset/snapshot, tempo, footswitch metadata, IRs and
+  full backup bundles; the vendored `hx-usb` crate implements more at
+  library level.
 - HX live event reload in the GUI (use Reload; notifications are
   consumed by `hx-usb`'s deferred-command handling).
+- POD Go Edit global settings / Command Center mapping, POD Go IR
+  management protocol, setlist preset reordering, and stored-preset
+  rename (needs flash write/protocol confirmation). `.pgb` parsing/repack
+  and per-preset `.pgp` export are implemented offline.
+- POD Go hardware IR upload/delete: only `.pgb` extraction is implemented.
 
 ## 7. Verification gaps (hardware)
 
 - POD Go: full 5-packet handshake, chunk offsets, write cursor pacing,
   event burst drain, `set_param`/op 21/save echoes, `.pgp` re-import into
-  POD Go Edit.
+  POD Go Edit; GUI drag/drop, snapshot rename, copy/paste, bypass and
+  assignment writes; reading all stored presets/IRs for a live `.pgb`
+  capture.
 - HX / Helix: opening each of the six product IDs in this wrapper, typed
   parameter send for paired Amp+Cab, model/clear/move round-trips,
   snapshot select, save/recall, and a full GUI session. The protocol
   library itself is hardware-validated upstream, and its offline
   transcript/replay tests pass here.
+- HX CLI rename/switch/IR/backup commands and `rfd` native dialogs have
+  not been exercised on hardware.
 - Cross-compilation on Windows and macOS.

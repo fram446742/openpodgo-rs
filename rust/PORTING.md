@@ -16,8 +16,10 @@ Reviewer-facing notes for `rust/`. The behaviour contract is
 | `src/openpodgo/catalog.py` + `data/*.json` | `crates/podgo-core/src/catalog.rs` + `data/` |
 | `src/openpodgo/device.py` | `crates/podgo-core/src/device.rs` |
 | `src/openpodgo/midi.py` | `crates/podgo-core/src/midi.rs` (`midir`) |
-| `src/openpodgo/ui/` | `crates/podgo/src/gui/` (egui) |
-| `tools/*.py` | `crates/podgo/src/cli.rs` |
+ | `src/openpodgo/ui/` | `crates/podgo/src/gui/` (egui) |
+ | `tools/*.py` | `crates/podgo/src/cli.rs` |
+ | `src/openpodgo/pgb.py` | `crates/podgo-core/src/pgb.rs` (reader + AF6L writer) |
+ | IR WAV interchange | `crates/podgo-core/src/wav.rs` + `hx-usb::ir::prepare` |
 
 ## Correspondence — HX / Helix
 
@@ -51,10 +53,18 @@ Reviewer-facing notes for `rust/`. The behaviour contract is
   save command, so Save no longer requires a separate Write chain click.
 - **Offline `.pgp` preview** is allowed in the GUI (Import works without a
   pedal; Send/Save report not connected).
-- **Single binary**: `podgo` is both CLI and GUI. `gui` is a default Cargo
-  feature; `podgo`/`podgo gui` open the GUI, `podgo <command>` runs the CLI,
-  and `--no-default-features` builds a CLI-only binary. `devices` replaces
-  the old `probe` command name so it reads naturally for both families.
+ - **Single binary**: `podgo` is both CLI and GUI. `gui` is a default Cargo
+   feature; `podgo`/`podgo gui` open the GUI, `podgo <command>` runs the CLI,
+   and `--no-default-features` builds a CLI-only binary. `devices` replaces
+   the old `probe` command name so it reads naturally for both families.
+ - **Offline PGB support**: `PgbFile` stores decoded records and re-encodes
+   header/footer/zlib level 9. Tags are 4CCs stored little-endian (`IDGP`,
+   `CSED`, `MNLS`, `BOLG`, `SDMU`, `LS00`/`LS01`, `I000`..`I07F`).
+ - **Native dialogs via `rfd`** (optional with `gui`) for File→Import/Export;
+   the bottom bar keeps path-based import/export for offline scripting.
+ - **Local GUI workflow**: drag/drop reorder, Ctrl+Z/Y/S/C/V/B shortcuts,
+   snapshot rename, copy/paste edit buffer, revert-model action, and
+   offline-safe blob sends (no worker write until connected).
 
 ## Quirks kept intact
 
