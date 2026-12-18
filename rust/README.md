@@ -149,8 +149,9 @@ and Python reference parsers.
 
 Validated against 13 official backups: inspect/verify pass, repacking keeps
 every decoded record byte-identical, and exported `.pgp` files load with
-zero warnings. Full live capture/restore onto a POD Go is still pending
-hardware validation; `pgb` operations are offline.
+zero warnings. Official `.pgb` live capture/restore onto a POD Go is still
+pending hardware validation; `pgb` operations are offline. The separate
+`.blob`/`.pgp` POD Go backup bundle above was validated live.
 
 ## GUI
 
