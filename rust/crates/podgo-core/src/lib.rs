@@ -20,6 +20,7 @@ pub mod session;
 pub mod usb;
 pub mod value;
 pub mod view;
+pub mod wav;
 
 pub use device::PodGo;
 pub use error::{Error, Result};

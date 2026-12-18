@@ -153,6 +153,7 @@ fn param_text(value: ParamValue) -> String {
 
 /// A UI event collected while drawing so no panel holds a mutable borrow of
 /// `App` across egui closures.
+#[derive(Clone)]
 enum Action {
     LocalParam {
         slot: usize,
@@ -249,6 +250,13 @@ struct App {
     fs_label: String,
     fs_color: i64,
     show_log: bool,
+    show_assignments: bool,
+    show_rename_snapshot: bool,
+    rename_snapshot_index: usize,
+    rename_snapshot_name: String,
+    show_tempo: bool,
+    tempo_edit: f32,
+    clipboard_pgp: Option<serde_json::Value>,
 }
 
 impl App {
@@ -286,6 +294,13 @@ impl App {
             fs_label: String::new(),
             fs_color: 0,
             show_log: false,
+            show_assignments: false,
+            show_rename_snapshot: false,
+            rename_snapshot_index: 0,
+            rename_snapshot_name: String::new(),
+            show_tempo: false,
+            tempo_edit: 120.0,
+            clipboard_pgp: None,
         }
     }
 
@@ -404,6 +419,66 @@ impl App {
             && ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::S))
         {
             self.save_now();
+        }
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::B)) {
+            self.show_assignments = !self.show_assignments;
+        }
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::C)) {
+            self.copy_preset();
+        }
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::V)) {
+            self.paste_preset();
+        }
+    }
+
+    fn copy_preset(&mut self) {
+        let Some(editor) = self.editor.as_ref() else {
+            self.log("error: no POD Go preset loaded to copy");
+            return;
+        };
+        let name = if self.save_name.trim().is_empty() {
+            "Preset".to_string()
+        } else {
+            self.save_name.trim().to_string()
+        };
+        match editor.to_pgp(&name) {
+            Ok(pgp) => {
+                self.clipboard_pgp = Some(pgp);
+                self.log(format!("copied preset {name:?}"));
+            }
+            Err(error) => self.log(format!("error: copy failed: {error}")),
+        }
+    }
+
+    fn paste_preset(&mut self) {
+        if self.family == Some(Family::Hx) {
+            self.log("error: preset paste is not supported for HX yet");
+            return;
+        }
+        let Some(pgp) = self.clipboard_pgp.clone() else {
+            self.log("error: nothing copied yet");
+            return;
+        };
+        match PresetEditor::from_pgp(&pgp) {
+            Ok((editor, warnings)) => {
+                if self.family.is_none() {
+                    self.family = Some(Family::PodGo);
+                }
+                self.editor = Some(editor);
+                self.selected_block = None;
+                self.fs_block = None;
+                self.sync_podgo_view();
+                self.dirty = true;
+                if warnings.is_empty() {
+                    self.log("pasted preset into the edit buffer");
+                } else {
+                    self.log(format!(
+                        "pasted with outside-catalog models: {}",
+                        warnings.join(", ")
+                    ));
+                }
+            }
+            Err(error) => self.log(format!("error: paste failed: {error}")),
         }
     }
 
@@ -782,6 +857,9 @@ impl App {
         let mut menu_export = false;
         let mut menu_undo = false;
         let mut menu_redo = false;
+        let mut menu_assignments = false;
+        let mut menu_copy = false;
+        let mut menu_paste = false;
         let can_undo = self.editor.as_ref().is_some_and(|editor| editor.can_undo());
         let can_redo = self.editor.as_ref().is_some_and(|editor| editor.can_redo());
         let connected = self.connected;
@@ -807,6 +885,21 @@ impl App {
                 }
             });
             ui.menu_button("Edit", |ui| {
+                if ui.button("Copy preset\tCtrl+C").clicked() {
+                    menu_copy = true;
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(
+                        self.clipboard_pgp.is_some(),
+                        egui::Button::new("Paste preset\tCtrl+V"),
+                    )
+                    .clicked()
+                {
+                    menu_paste = true;
+                    ui.close();
+                }
+                ui.separator();
                 if ui
                     .add_enabled(can_undo, egui::Button::new("Undo\tCtrl+Z"))
                     .clicked()
@@ -819,6 +912,11 @@ impl App {
                     .clicked()
                 {
                     menu_redo = true;
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Bypass & Controllers\tCtrl+B").clicked() {
+                    menu_assignments = true;
                     ui.close();
                 }
             });
@@ -852,11 +950,20 @@ impl App {
         if menu_export {
             self.pick_export_pgp();
         }
+        if menu_copy {
+            self.copy_preset();
+        }
+        if menu_paste {
+            self.paste_preset();
+        }
         if menu_undo {
             self.undo_redo(true);
         }
         if menu_redo {
             self.undo_redo(false);
+        }
+        if menu_assignments {
+            self.show_assignments = !self.show_assignments;
         }
 
         ui.horizontal(|ui| {
@@ -932,7 +1039,8 @@ impl App {
             }
         });
 
-        if let Some((list, current)) = snapshots {
+        let mut rename_snapshot = false;
+        if let Some((list, current)) = &snapshots {
             if !list.is_empty() {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Snapshots").size(11.0).color(MUTED));
@@ -944,16 +1052,32 @@ impl App {
                         };
                         let label = format!("{}  {}", i + 1, name);
                         if ui
-                            .selectable_label(i == current, RichText::new(label).size(12.0))
+                            .selectable_label(i == *current, RichText::new(label).size(12.0))
                             .clicked()
                         {
                             snapshot_click = Some(i);
                         }
                     }
+                    let can_rename_snapshot = (self.connected && self.family == Some(Family::Hx))
+                        || (self.family == Some(Family::PodGo) && self.editor.is_some());
+                    if can_rename_snapshot && ui.small_button("Rename").clicked() {
+                        rename_snapshot = true;
+                    }
                 });
             }
         }
+        if rename_snapshot {
+            if let Some((list, current)) = &snapshots {
+                self.rename_snapshot_index = *current;
+                self.rename_snapshot_name = list
+                    .get(*current)
+                    .map(|snapshot| snapshot.name.clone())
+                    .unwrap_or_default();
+                self.show_rename_snapshot = true;
+            }
+        }
 
+        let mut open_tempo: Option<f32> = None;
         if let Some(state) = &self.state {
             ui.horizontal(|ui| {
                 ui.label(
@@ -971,9 +1095,19 @@ impl App {
                                 .size(11.0)
                                 .color(MUTED),
                         );
+                        if self.connected
+                            && self.family == Some(Family::Hx)
+                            && ui.small_button("Tempo…").clicked()
+                        {
+                            open_tempo = Some(tempo);
+                        }
                     }
                 }
             });
+        }
+        if let Some(tempo) = open_tempo {
+            self.tempo_edit = tempo;
+            self.show_tempo = true;
         }
 
         // Process actions after drawing to keep borrows simple.
@@ -1504,6 +1638,251 @@ impl App {
         }
     }
 
+    fn render_tempo_window(&mut self, ctx: &egui::Context) {
+        if !self.show_tempo {
+            return;
+        }
+        let mut open = true;
+        let mut apply = false;
+        egui::Window::new("Set tempo")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("BPM").color(MUTED));
+                    ui.add(
+                        egui::DragValue::new(&mut self.tempo_edit)
+                            .range(40.0..=240.0)
+                            .speed(1.0),
+                    );
+                });
+                ui.add_space(4.0);
+                if button_filled(ui, "Set tempo").clicked() {
+                    apply = true;
+                }
+            });
+        if apply {
+            self.send(Cmd::SetTempo {
+                bpm: self.tempo_edit,
+            });
+            self.show_tempo = false;
+        } else if !open {
+            self.show_tempo = false;
+        }
+    }
+
+    fn render_rename_snapshot_window(&mut self, ctx: &egui::Context) {
+        if !self.show_rename_snapshot {
+            return;
+        }
+        let mut open = true;
+        let mut apply = false;
+        egui::Window::new("Rename snapshot")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(format!("Snapshot {}", self.rename_snapshot_index + 1))
+                        .size(12.0)
+                        .color(MUTED),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.rename_snapshot_name)
+                        .hint_text("Snapshot name")
+                        .desired_width(260.0),
+                );
+                ui.add_space(4.0);
+                if button_filled(ui, "Rename").clicked() {
+                    apply = true;
+                }
+            });
+        if apply && !self.rename_snapshot_name.trim().is_empty() {
+            let index = self.rename_snapshot_index;
+            let name = self.rename_snapshot_name.trim().to_string();
+            match self.family {
+                Some(Family::PodGo) => {
+                    let result = self
+                        .editor
+                        .as_mut()
+                        .ok_or_else(|| "no POD Go preset loaded".to_string())
+                        .and_then(|editor| {
+                            editor
+                                .rename_snapshot(index, &name)
+                                .map_err(|error| error.to_string())
+                        });
+                    match result {
+                        Ok(()) => {
+                            self.send_podgo_blob(None);
+                            self.sync_podgo_view();
+                            self.dirty = true;
+                            self.log(format!("renamed snapshot {} to {name:?}", index + 1));
+                            self.show_rename_snapshot = false;
+                        }
+                        Err(error) => self.log(format!("error: rename snapshot: {error}")),
+                    }
+                }
+                _ => {
+                    self.send(Cmd::RenameSnapshot { index, name });
+                    self.show_rename_snapshot = false;
+                }
+            }
+        } else {
+            self.show_rename_snapshot = open;
+        }
+    }
+
+    // --- bypass/controller overview ---------------------------------------
+
+    fn render_assignments_window(&mut self, ctx: &egui::Context) {
+        if !self.show_assignments {
+            return;
+        }
+        let mut open = true;
+        let mut select: Option<usize> = None;
+        let mut pending: Option<Action> = None;
+        egui::Window::new("Bypass & Controllers")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(560.0)
+            .show(ctx, |ui| {
+                match self.family() {
+                    Some(Family::PodGo) => {
+                        let Some(view) = self.view.as_ref() else {
+                            ui.label(RichText::new("Reading preset…").color(MUTED));
+                            return;
+                        };
+                        let Some(editor) = self.editor.as_ref() else {
+                            return;
+                        };
+                        let bypass = editor.bypass_assignments();
+                        let mut any = false;
+                        for block in view.blocks() {
+                            if let Some(target) = bypass.get(&block.slot) {
+                                any = true;
+                                let label =
+                                    editor.footswitch_label_for(block.slot).unwrap_or_default();
+                                let color = FS_COLOR_NAMES
+                                    .get(editor.footswitch_color_index_for(block.slot) as usize)
+                                    .copied()
+                                    .unwrap_or("Auto");
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{:2}  {}",
+                                            block.slot, block.model_name
+                                        ))
+                                        .size(12.0)
+                                        .color(TEXT),
+                                    );
+                                    badge(ui, "BYPASS", ACCENT);
+                                    ui.label(
+                                        RichText::new(format!("{target}  {label:?}  {color}"))
+                                            .size(11.5)
+                                            .color(MUTED),
+                                    );
+                                    if ui.small_button("Select").clicked() {
+                                        select = Some(block.slot);
+                                    }
+                                    if ui.small_button("Clear").clicked() {
+                                        pending = Some(Action::PodgoSwitchAssign {
+                                            slot: block.slot,
+                                            target: None,
+                                        });
+                                    }
+                                });
+                            }
+                        }
+                        let mut controllers = Vec::new();
+                        for block in view.blocks() {
+                            for (index, param) in block.params.iter().enumerate() {
+                                if let Some(number) = editor.controller_assignment(block.slot, index)
+                                {
+                                    let (lo, hi) = editor
+                                        .controller_min_max(block.slot, index)
+                                        .unwrap_or((0.0, 1.0));
+                                    controllers.push((
+                                        block.slot,
+                                        block.model_name.clone(),
+                                        index,
+                                        param.name.clone(),
+                                        number.as_i64().unwrap_or(0),
+                                        lo,
+                                        hi,
+                                    ));
+                                }
+                            }
+                        }
+                        if !controllers.is_empty() {
+                            any = true;
+                            ui.separator();
+                            ui.label(RichText::new("Controllers").strong().color(MUTED));
+                            for (slot, model, index, name, number, lo, hi) in controllers {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(format!("{slot:2}  {model}"))
+                                            .size(12.0)
+                                            .color(TEXT),
+                                    );
+                                    badge(ui, &format!("CTRL {number}"), ACCENT);
+                                    ui.label(
+                                        RichText::new(format!("{name}  [{lo:.2}..{hi:.2}]"))
+                                            .size(11.5)
+                                            .color(MUTED),
+                                    );
+                                    if ui.small_button("Select").clicked() {
+                                        select = Some(slot);
+                                    }
+                                    if ui.small_button("Clear").clicked() {
+                                        pending = Some(Action::PodgoControllerDel {
+                                            slot,
+                                            param: index,
+                                        });
+                                    }
+                                });
+                            }
+                        }
+                        if !any {
+                            ui.label(
+                                RichText::new("No bypass or controller assignments.")
+                                    .color(MUTED),
+                            );
+                        }
+                    }
+                    Some(Family::Hx) => {
+                        if !self.connected {
+                            ui.label(
+                                RichText::new("Connect a pedal to view assignments.")
+                                    .color(MUTED),
+                            );
+                        } else {
+                            ui.label(
+                                RichText::new(
+                                    "HX switch/controller assignments are not exposed in this panel yet.",
+                                )
+                                .color(MUTED),
+                            );
+                        }
+                    }
+                    None => {
+                        ui.label(
+                            RichText::new("Connect a pedal or import a .pgp to view assignments.")
+                                .color(MUTED),
+                        );
+                    }
+                }
+            });
+        self.show_assignments = open;
+        if let Some(slot) = select {
+            self.selected_block = Some(slot);
+        }
+        if let Some(action) = pending {
+            self.apply_action(action);
+        }
+    }
+
     // --- model picker ------------------------------------------------------
 
     fn render_model_picker(&mut self, ctx: &egui::Context) {
@@ -1639,6 +2018,7 @@ impl App {
         let mut import = false;
         let mut log_toggle = false;
         let mut save_setlist = self.save_setlist;
+        let mut rename_preset = false;
 
         ui.horizontal(|ui| {
             if self.family == Some(Family::PodGo) {
@@ -1676,6 +2056,12 @@ impl App {
             );
             if button_filled(ui, "Save").clicked() {
                 save = true;
+            }
+            if self.connected
+                && self.family == Some(Family::Hx)
+                && ui.button("Rename preset").clicked()
+            {
+                rename_preset = true;
             }
 
             if self.family != Some(Family::Hx) {
@@ -1725,6 +2111,15 @@ impl App {
         }
         if save {
             self.save_now();
+        }
+        if rename_preset {
+            if let Some(state) = &self.state {
+                self.send(Cmd::RenamePreset {
+                    setlist: state.setlist,
+                    slot: state.slot,
+                    name: self.save_name.trim().to_string(),
+                });
+            }
         }
         if export {
             self.export_pgp();
@@ -2100,6 +2495,9 @@ impl eframe::App for App {
         egui::CentralPanel::default().show(root, |ui| self.render_chain(ui));
 
         self.render_model_picker(&ctx);
+        self.render_assignments_window(&ctx);
+        self.render_rename_snapshot_window(&ctx);
+        self.render_tempo_window(&ctx);
 
         if self.show_log {
             let lines = self.status.clone();

@@ -196,6 +196,87 @@ impl HxDevice {
             .map_err(hx_err)?;
         Ok(true)
     }
+
+    pub fn rename_preset(&mut self, setlist: i64, index: i64, name: &str) -> Result<()> {
+        self.session
+            .rename_preset(setlist, index, name)
+            .map_err(hx_err)
+    }
+
+    pub fn rename_snapshot(&mut self, index: usize, name: &str) -> Result<()> {
+        self.session.rename_snapshot(index, name).map_err(hx_err)
+    }
+
+    pub fn set_tempo(&mut self, bpm: f32) -> Result<()> {
+        self.session.set_tempo(bpm).map_err(hx_err)
+    }
+
+    pub fn switches(&mut self) -> Result<Vec<hx_usb::Switch>> {
+        self.session.switches().map_err(hx_err)
+    }
+
+    pub fn set_switch_label(&mut self, switch: u8, label: Option<&str>) -> Result<()> {
+        self.session.set_switch_label(switch, label).map_err(hx_err)
+    }
+
+    pub fn set_switch_colour(&mut self, switch: u8, colour: Option<i64>) -> Result<()> {
+        self.session
+            .set_switch_colour(switch, colour)
+            .map_err(hx_err)
+    }
+
+    pub fn set_switch_momentary(&mut self, switch: u8, momentary: bool) -> Result<()> {
+        self.session
+            .set_switch_momentary(switch, momentary)
+            .map_err(hx_err)
+    }
+
+    pub fn irs(&mut self) -> Result<Vec<(i64, String)>> {
+        self.session.irs().map_err(hx_err)
+    }
+
+    pub fn read_ir(&mut self, slot: i64) -> Result<Option<(String, Vec<f32>)>> {
+        self.session.read_ir(slot).map_err(hx_err)
+    }
+
+    pub fn upload_ir(&mut self, slot: i64, name: &str, samples: &[f32]) -> Result<()> {
+        self.session.upload_ir(slot, name, samples).map_err(hx_err)
+    }
+
+    pub fn clear_ir(&mut self, slot: i64) -> Result<()> {
+        self.session.clear_ir(slot).map_err(hx_err)
+    }
+
+    pub fn rename_ir(&mut self, slot: i64, name: &str) -> Result<()> {
+        self.session.rename_ir(slot, name).map_err(hx_err)
+    }
+
+    /// Resample and truncate IR samples to the device's 48 kHz mono store.
+    pub fn prepare_ir(samples: &[f32], sample_rate: u32) -> Result<Vec<f32>> {
+        hx_usb::ir::prepare(samples, sample_rate).map_err(hx_err)
+    }
+
+    pub fn backup_capture(&mut self, dir: &std::path::Path) -> Result<hx_usb::backup::Manifest> {
+        let captured = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        hx_usb::backup::capture(&mut self.session, dir, captured, |_| {}).map_err(hx_err)
+    }
+
+    pub fn backup_open(dir: &std::path::Path) -> Result<hx_usb::backup::Manifest> {
+        hx_usb::backup::open(dir).map_err(hx_err)
+    }
+
+    pub fn backup_restore(&mut self, dir: &std::path::Path) -> Result<()> {
+        hx_usb::backup::restore(
+            dir,
+            &mut self.session,
+            hx_usb::backup::Parts::default(),
+            |_| {},
+        )
+        .map_err(hx_err)
+    }
 }
 
 fn hx_param_kind(param: &hx_catalog::HxParam) -> ParamKind {

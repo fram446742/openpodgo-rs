@@ -244,6 +244,16 @@ impl PgbFile {
         self.records.iter().find(|record| &record.tag == tag)
     }
 
+    /// Raw RIFF/WAV payloads of the IR slots stored in the backup.
+    pub fn ir_files(&self) -> Vec<(u8, &[u8])> {
+        self.records
+            .iter()
+            .filter_map(|record| {
+                decode_ir_tag(&record.tag).map(|slot| (slot, record.data.as_slice()))
+            })
+            .collect()
+    }
+
     pub fn raw_records(&self, tag: &[u8; 4]) -> impl Iterator<Item = &PgbRecord> {
         self.records.iter().filter(move |record| &record.tag == tag)
     }

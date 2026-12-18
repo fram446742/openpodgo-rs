@@ -628,6 +628,32 @@ impl PresetEditor {
         Ok(())
     }
 
+    /// Rename one of the four snapshots in the stored l6-helix body.
+    pub fn rename_snapshot(&mut self, index: usize, name: &str) -> Result<()> {
+        if name.trim().is_empty() {
+            return Err(Error::Invalid("snapshot name cannot be empty".into()));
+        }
+        let exists = self
+            .body
+            .get(BODY_SNAPSHOTS)
+            .and_then(|snaps| snaps.get(SNAPS_LIST))
+            .map(Value::array)
+            .is_some_and(|list| index < list.len());
+        if !exists {
+            return Err(Error::Invalid(format!("no snapshot {index}")));
+        }
+        self.checkpoint(None);
+        let snapshot = self
+            .body
+            .get_mut(BODY_SNAPSHOTS)
+            .and_then(|snaps| snaps.get_mut(SNAPS_LIST))
+            .and_then(Value::array_mut)
+            .and_then(|list| list.get_mut(index))
+            .ok_or_else(|| Error::Invalid(format!("no snapshot {index}")))?;
+        snapshot.set(SNAP_NAME, Value::Str(name.as_bytes().to_vec()));
+        Ok(())
+    }
+
     pub fn clear_slot(&mut self, slot: usize) -> Result<()> {
         self.checkpoint(None);
         let targets = self.controller_targets();
@@ -2164,6 +2190,19 @@ mod tests {
         assert_eq!(editor.footswitch_color_index_for(slot), 2);
         editor.clear_bypass_assign(slot).unwrap();
         assert!(!editor.bypass_assignments().contains_key(&slot));
+    }
+
+    #[test]
+    fn snapshot_rename_roundtrip() {
+        let message = include_bytes!("../../../../tests/fixtures/spec02_knob.bin");
+        let blob = crate::l6helix::extract_blob(message).expect("fixture");
+        let preset = crate::l6helix::parse_blob(&blob).expect("decode");
+        let mut editor = PresetEditor::new(preset);
+        editor.rename_snapshot(1, "Chorus").unwrap();
+        assert_eq!(editor.preset().unwrap().snapshots[1].name, "Chorus");
+        editor.undo();
+        assert_ne!(editor.preset().unwrap().snapshots[1].name, "Chorus");
+        assert!(editor.rename_snapshot(0, "   ").is_err());
     }
 
     #[test]

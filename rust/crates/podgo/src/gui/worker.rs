@@ -54,6 +54,19 @@ pub enum Cmd {
         name: String,
     },
     Snapshot(i64),
+    /// HX-only metadata edits.
+    RenamePreset {
+        setlist: i64,
+        slot: i64,
+        name: String,
+    },
+    RenameSnapshot {
+        index: usize,
+        name: String,
+    },
+    SetTempo {
+        bpm: f32,
+    },
     Shutdown,
 }
 
@@ -339,6 +352,37 @@ fn handle(
             if matches!(dev, Connected::Hx(_)) {
                 emit_active(dev, tx, ctx)?;
             }
+        }
+        Cmd::RenamePreset {
+            setlist,
+            slot: index,
+            name,
+        } => {
+            let dev = device(slot)?;
+            let hx = dev
+                .as_hx_mut()
+                .ok_or_else(|| anyhow::anyhow!("preset rename is HX-only"))?;
+            hx.rename_preset(setlist, index, &name)?;
+            emit(tx, ctx, Ev::Status(format!("renamed preset to {name:?}")));
+            emit_active(dev, tx, ctx)?;
+        }
+        Cmd::RenameSnapshot { index, name } => {
+            let dev = device(slot)?;
+            let hx = dev
+                .as_hx_mut()
+                .ok_or_else(|| anyhow::anyhow!("snapshot rename is HX-only"))?;
+            hx.rename_snapshot(index, &name)?;
+            emit(tx, ctx, Ev::Status(format!("renamed snapshot to {name:?}")));
+            emit_active(dev, tx, ctx)?;
+        }
+        Cmd::SetTempo { bpm } => {
+            let dev = device(slot)?;
+            let hx = dev
+                .as_hx_mut()
+                .ok_or_else(|| anyhow::anyhow!("tempo edit is HX-only"))?;
+            hx.set_tempo(bpm)?;
+            emit(tx, ctx, Ev::Status(format!("tempo set to {bpm} BPM")));
+            emit_active(dev, tx, ctx)?;
         }
         Cmd::Shutdown => {}
     }

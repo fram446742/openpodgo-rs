@@ -125,6 +125,53 @@ enum Command {
         #[arg(long)]
         slot: Option<i64>,
     },
+    /// Rename a preset (HX only).
+    RenamePreset {
+        #[arg(long, default_value = "0")]
+        setlist: String,
+        slot: i64,
+        name: String,
+    },
+    /// Rename a snapshot (HX only, 0-3).
+    RenameSnapshot { index: usize, name: String },
+    /// Set the preset tempo (HX only, 40-240 BPM).
+    SetTempo { bpm: f32 },
+    /// List footswitches and what they control (HX only).
+    Switches,
+    /// Set or clear a footswitch label (HX only).
+    SetSwitchLabel {
+        switch: u8,
+        #[arg(long, conflicts_with = "clear")]
+        label: Option<String>,
+        #[arg(long)]
+        clear: bool,
+    },
+    /// Set a footswitch colour id or Auto Color (HX only).
+    SetSwitchColor {
+        switch: u8,
+        #[arg(long, conflicts_with = "auto")]
+        color: Option<i64>,
+        #[arg(long)]
+        auto: bool,
+    },
+    /// Set a footswitch type (HX only).
+    SetSwitchMomentary {
+        switch: u8,
+        #[arg(long, conflicts_with = "latching")]
+        momentary: bool,
+        #[arg(long)]
+        latching: bool,
+    },
+    /// Impulse response slot operations (HX only).
+    Ir {
+        #[command(subcommand)]
+        command: IrCommand,
+    },
+    /// Whole-pedal backup bundles (HX only).
+    Backup {
+        #[command(subcommand)]
+        command: BackupCommand,
+    },
     /// Inspect, verify or repack a POD Go Edit .pgb backup (offline).
     Pgb {
         #[command(subcommand)]
@@ -135,6 +182,35 @@ enum Command {
         #[command(subcommand)]
         command: MidCommand,
     },
+}
+
+#[derive(Subcommand)]
+enum IrCommand {
+    /// List occupied impulse response slots.
+    List,
+    /// Download an IR slot as 48 kHz mono float WAV.
+    Export { slot: i64, path: PathBuf },
+    /// Resample a WAV and upload it to an IR slot.
+    Import {
+        slot: i64,
+        path: PathBuf,
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Clear an IR slot.
+    Clear { slot: i64 },
+    /// Rename an IR slot.
+    Rename { slot: i64, name: String },
+}
+
+#[derive(Subcommand)]
+enum BackupCommand {
+    /// Read the whole pedal into a backup bundle directory (read-only).
+    Capture { dir: PathBuf },
+    /// Show what a backup bundle contains without connecting.
+    Info { dir: PathBuf },
+    /// Write a backup bundle back to the pedal (flash writes).
+    Restore { dir: PathBuf },
 }
 
 #[derive(Subcommand)]
@@ -158,6 +234,8 @@ enum PgbCommand {
         slot: usize,
         out: PathBuf,
     },
+    /// Extract every IR WAV stored in a .pgb backup into a directory.
+    ExtractIrs { path: PathBuf, dir: PathBuf },
 }
 
 #[derive(Subcommand)]
@@ -450,10 +528,248 @@ pub(crate) fn run() -> Result<()> {
             }
             Ok(())
         }
+        Command::RenamePreset {
+            setlist,
+            slot,
+            name,
+        } => {
+            let mut dev = connect(cli.product_id)?;
+            let setlist = resolve_setlist(&mut dev, setlist)?;
+            let hx = dev
+                .as_hx_mut()
+                .ok_or_else(|| anyhow!("rename-preset is HX-only"))?;
+            hx.rename_preset(setlist as i64, *slot, name)?;
+            println!("renamed setlist {setlist} slot {slot} to {name:?}");
+            Ok(())
+        }
+        Command::RenameSnapshot { index, name } => {
+            let mut dev = connect(cli.product_id)?;
+            let hx = dev
+                .as_hx_mut()
+                .ok_or_else(|| anyhow!("rename-snapshot is HX-only"))?;
+            hx.rename_snapshot(*index, name)?;
+            println!("renamed snapshot {} to {name:?}", index + 1);
+            Ok(())
+        }
+        Command::SetTempo { bpm } => {
+            let mut dev = connect(cli.product_id)?;
+            let hx = dev
+                .as_hx_mut()
+                .ok_or_else(|| anyhow!("set-tempo is HX-only"))?;
+            hx.set_tempo(*bpm)?;
+            println!("tempo set to {bpm} BPM");
+            Ok(())
+        }
+        Command::Switches => {
+            let mut dev = connect(cli.product_id)?;
+            let hx = dev
+                .as_hx_mut()
+                .ok_or_else(|| anyhow!("switches is HX-only"))?;
+            for switch in hx.switches()? {
+                let label = switch.label.as_deref().unwrap_or("");
+                let colour = switch
+                    .colour
+                    .map(|value| value.to_string())
+                    .unwrap_or_else(|| "auto".into());
+                let kind = if switch.momentary {
+                    "momentary"
+                } else {
+                    "latching"
+                };
+                let carries: Vec<String> = switch
+                    .carries
+                    .iter()
+                    .map(|carried| format!("{}:{}", carried.block, carried.name))
+                    .collect();
+                println!(
+                    "{}\t{}\t{}\t{}\t{}",
+                    switch.switch,
+                    kind,
+                    colour,
+                    label,
+                    carries.join(", ")
+                );
+            }
+            Ok(())
+        }
+        Command::SetSwitchLabel {
+            switch,
+            label,
+            clear,
+        } => {
+            let label = if *clear {
+                None
+            } else {
+                Some(
+                    label
+                        .clone()
+                        .ok_or_else(|| anyhow!("pass --label NAME or --clear"))?,
+                )
+            };
+            let mut dev = connect(cli.product_id)?;
+            let hx = dev
+                .as_hx_mut()
+                .ok_or_else(|| anyhow!("set-switch-label is HX-only"))?;
+            hx.set_switch_label(*switch, label.as_deref())?;
+            println!("switch {switch} label updated");
+            Ok(())
+        }
+        Command::SetSwitchColor {
+            switch,
+            color,
+            auto,
+        } => {
+            let colour = if *auto {
+                None
+            } else {
+                Some(color.ok_or_else(|| anyhow!("pass --color N or --auto"))?)
+            };
+            let mut dev = connect(cli.product_id)?;
+            let hx = dev
+                .as_hx_mut()
+                .ok_or_else(|| anyhow!("set-switch-color is HX-only"))?;
+            hx.set_switch_colour(*switch, colour)?;
+            println!("switch {switch} colour updated");
+            Ok(())
+        }
+        Command::SetSwitchMomentary {
+            switch,
+            momentary,
+            latching,
+        } => {
+            if !momentary && !latching {
+                bail!("pass --momentary or --latching");
+            }
+            let mut dev = connect(cli.product_id)?;
+            let hx = dev
+                .as_hx_mut()
+                .ok_or_else(|| anyhow!("set-switch-momentary is HX-only"))?;
+            hx.set_switch_momentary(*switch, *momentary)?;
+            println!(
+                "switch {switch} set to {}",
+                if *momentary { "momentary" } else { "latching" }
+            );
+            Ok(())
+        }
+        Command::Ir { command } => ir_command(command, cli.product_id),
+        Command::Backup { command } => backup_command(command, cli.product_id),
         Command::Pgb { command } => pgb_command(command),
         Command::Mid { .. } => unreachable!(),
         #[cfg(feature = "gui")]
         Command::Gui => unreachable!(),
+    }
+}
+
+fn hx_device<'a>(dev: &'a mut Connected, operation: &str) -> Result<&'a mut podgo_core::HxDevice> {
+    dev.as_hx_mut()
+        .ok_or_else(|| anyhow!("{operation} is HX-only"))
+}
+
+fn ir_command(command: &IrCommand, product_id: Option<u16>) -> Result<()> {
+    match command {
+        IrCommand::List => {
+            let mut dev = connect(product_id)?;
+            let hx = hx_device(&mut dev, "ir")?;
+            for (slot, name) in hx.irs()? {
+                println!("{slot}\t{name}");
+            }
+            Ok(())
+        }
+        IrCommand::Export { slot, path } => {
+            let mut dev = connect(product_id)?;
+            let hx = hx_device(&mut dev, "ir")?;
+            let (name, samples) = hx
+                .read_ir(*slot)?
+                .ok_or_else(|| anyhow!("IR slot {slot} is empty"))?;
+            podgo_core::wav::write_wav(path, &samples, 48_000)?;
+            println!(
+                "exported IR slot {slot} ({name}): {} samples -> {}",
+                samples.len(),
+                path.display()
+            );
+            Ok(())
+        }
+        IrCommand::Import { slot, path, name } => {
+            let wav = podgo_core::wav::read_wav(path)?;
+            let samples = podgo_core::HxDevice::prepare_ir(&wav.samples, wav.sample_rate)?;
+            let name = name.clone().unwrap_or_else(|| {
+                path.file_stem()
+                    .map(|stem| stem.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| format!("IR {slot}"))
+            });
+            let mut dev = connect(product_id)?;
+            let hx = hx_device(&mut dev, "ir")?;
+            hx.upload_ir(*slot, &name, &samples)?;
+            println!(
+                "uploaded {} samples from {} to IR slot {slot} as {name:?}",
+                samples.len(),
+                path.display()
+            );
+            Ok(())
+        }
+        IrCommand::Clear { slot } => {
+            let mut dev = connect(product_id)?;
+            let hx = hx_device(&mut dev, "ir")?;
+            hx.clear_ir(*slot)?;
+            println!("cleared IR slot {slot}");
+            Ok(())
+        }
+        IrCommand::Rename { slot, name } => {
+            let mut dev = connect(product_id)?;
+            let hx = hx_device(&mut dev, "ir")?;
+            hx.rename_ir(*slot, name)?;
+            println!("renamed IR slot {slot} to {name:?}");
+            Ok(())
+        }
+    }
+}
+
+fn backup_command(command: &BackupCommand, product_id: Option<u16>) -> Result<()> {
+    match command {
+        BackupCommand::Capture { dir } => {
+            let mut dev = connect(product_id)?;
+            let hx = hx_device(&mut dev, "backup capture")?;
+            let manifest = hx.backup_capture(dir)?;
+            println!(
+                "captured {} ({}), firmware {}: {} setlists, {} presets, {} IRs, {} globals -> {}",
+                manifest.device,
+                manifest.captured,
+                manifest.firmware,
+                manifest.setlists.len(),
+                manifest
+                    .setlist_presets()
+                    .map(<[String]>::len)
+                    .sum::<usize>(),
+                manifest.irs.len(),
+                manifest.globals,
+                dir.display()
+            );
+            Ok(())
+        }
+        BackupCommand::Info { dir } => {
+            let manifest = podgo_core::HxDevice::backup_open(dir)?;
+            println!("device\t{}", manifest.device);
+            println!("firmware\t{}", manifest.firmware);
+            println!("captured\t{}", manifest.captured);
+            println!("setlists\t{}", manifest.setlists.join(", "));
+            for (index, presets) in manifest.setlist_presets().enumerate() {
+                println!(
+                    "presets\t{index}\t{}/{}",
+                    presets.iter().filter(|name| !name.is_empty()).count(),
+                    presets.len()
+                );
+            }
+            println!("irs\t{}", manifest.irs.len());
+            println!("globals\t{}", manifest.globals);
+            Ok(())
+        }
+        BackupCommand::Restore { dir } => {
+            let mut dev = connect(product_id)?;
+            let hx = hx_device(&mut dev, "backup restore")?;
+            hx.backup_restore(dir)?;
+            println!("restored {} onto the pedal", dir.display());
+            Ok(())
+        }
     }
 }
 
@@ -555,6 +871,18 @@ fn pgb_command(command: &PgbCommand) -> Result<()> {
                 "exported setlist {setlist} slot {slot} -> {}",
                 out.display()
             );
+            Ok(())
+        }
+        PgbCommand::ExtractIrs { path, dir } => {
+            let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+            let file = PgbFile::decode(&bytes)?;
+            std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+            let irs = file.ir_files();
+            for (slot, wav) in &irs {
+                let out = dir.join(format!("ir-{slot:03}.wav"));
+                std::fs::write(&out, wav).with_context(|| format!("write {}", out.display()))?;
+            }
+            println!("extracted {} IRs -> {}", irs.len(), dir.display());
             Ok(())
         }
     }
