@@ -82,21 +82,23 @@ impl PodGo {
         Ok(false)
     }
 
+    /// Recall stored slot using MIDI CC32 (setlist) + Program Change.
+    ///
+    /// The vendor OPEN_PRESETS request with key 100 = 1 is ACKed by the
+    /// device but does not switch the active preset; the reference app
+    /// recalls through MIDI in its scanner and the pedal acts on it.
     pub fn change_preset(&mut self, setlist: i64, slot: i64) -> Result<bool> {
-        let seq = self.session.advance_seq();
-        let payload = Value::Map(vec![
-            (Value::Int(102), Value::Int(self.tx_id())),
-            (Value::Int(100), Value::Int(1)),
-            (
-                Value::Int(101),
-                Value::Map(vec![
-                    (Value::Int(107), Value::Int(setlist)),
-                    (Value::Int(101), Value::Int(slot)),
-                ]),
-            ),
-        ]);
-        let pkt = packets::build_vendor_open(packets::OPEN_PRESETS, &payload, seq)?;
-        self.transport.request(&pkt, crate::usb::OP_TIMEOUT)?;
+        let setlist = u8::try_from(setlist)
+            .ok()
+            .filter(|value| *value <= 127)
+            .ok_or_else(|| Error::Invalid(format!("setlist {setlist} out of range")))?;
+        let slot = u8::try_from(slot)
+            .ok()
+            .filter(|value| *value <= 127)
+            .ok_or_else(|| Error::Invalid(format!("slot {slot} out of range")))?;
+        let mut midi = crate::midi::MidiOut::new(None)?;
+        midi.recall(setlist, slot)?;
+        std::thread::sleep(std::time::Duration::from_millis(300));
         Ok(true)
     }
 

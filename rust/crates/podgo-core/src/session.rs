@@ -28,6 +28,11 @@ impl Session {
         self.seq
     }
 
+    /// Start the application command sequence again after a fresh handshake.
+    pub fn reset_seq(&mut self) {
+        self.seq = packets::FIRST_APP_SEQ;
+    }
+
     pub fn advance_seq(&mut self) -> u8 {
         let current = self.seq;
         self.seq = packets::next_seq(self.seq);

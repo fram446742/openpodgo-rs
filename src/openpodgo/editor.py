@@ -897,11 +897,18 @@ class PresetEditor:
                 "catalog (run tools/harvest_catalog.py)"
             )
         values = payload[l6helix.BLK_PARAMS][l6helix.PARAMS_VALUES]
-        if len(values) != len(md.params):
-            raise UnknownModelError(
-                f"{md.name}: {len(values)} values vs {len(md.params)} "
-                "names (catalog outdated for this firmware)"
+        names = md.params
+        # Firmware 2.50 drifted from the catalog: CabMicIr dropped the
+        # trailing IrData param, and some models gained/lost trailing wires.
+        # Keep backups complete; raw .blob files preserve exact values.
+        if len(values) + 1 == len(names) and names[-1] == "IrData":
+            names = names[:-1]
+        if len(values) > len(names):
+            names = names + tuple(
+                f"Param{i + 1}" for i in range(len(names), len(values))
             )
+        elif len(values) < len(names):
+            names = names[: len(values)]
         block = {
             "@enabled": payload[l6helix.BLK_ENABLED],
             "@model": md.name,
@@ -917,7 +924,7 @@ class PresetEditor:
             "@position": position,
             "@type": info.type,
         }
-        block.update(zip(md.params, values))
+        block.update(zip(names, values))
         return block
 
     def _block_param_names(self, slot: int) -> tuple[str, ...]:
@@ -1128,11 +1135,21 @@ def _pgp_to_block(value: dict, info: catalog.ModelInfo) -> dict:
     for pname in order:
         if pname in value:
             v = value[pname]
+        elif pname == "IrData":
+            # Firmware 2.50 dropped the trailing IrData wire parameter.
+            continue
         elif pname in info.defaults:
             v = info.defaults[pname]
         else:
             v = 0.0
         values.append(v)
+    extras = [
+        p for p in value
+        if not p.startswith("@") and p not in order
+    ]
+    extras.sort(key=lambda p: int(p[5:]) if p.startswith("Param") and p[5:].isdigit() else 0)
+    for pname in extras:
+        values.append(value[pname])
     n_extras = sum(1 for p in order if p.startswith("@"))
     enabled = value.get("@enabled", True)
     if isinstance(enabled, (int, float)):

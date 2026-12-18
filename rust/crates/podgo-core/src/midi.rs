@@ -79,7 +79,11 @@ impl MidiOut {
         if preset > 127 {
             return Err(Error::Invalid("preset out of range 0-127".into()));
         }
-        self.send(&[CONTROL_CHANGE, CC_SETLIST, setlist, PROGRAM_CHANGE, preset])
+        // midir goes through the ALSA sequencer, which does not split a
+        // multi-message write: send the bank select and program change as
+        // separate ordered events.
+        self.control_change(CC_SETLIST, setlist)?;
+        self.program_change(preset)
     }
 
     pub fn control_change(&mut self, cc: u8, value: u8) -> Result<()> {

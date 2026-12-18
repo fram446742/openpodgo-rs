@@ -72,6 +72,9 @@ podgo save --setlist user 12 "My Preset"
 podgo export preset.pgp                  # POD Go only
 podgo import preset.pgp                  # offline validation, POD Go only
 podgo import preset.pgp --write --setlist user --slot 12
+podgo backup capture ~/podgo-bundle      # POD Go: recall every slot, save .blob + .pgp
+podgo backup info ~/podgo-bundle
+podgo backup restore ~/podgo-bundle --setlist user --slot 12   # flash write
 podgo pgb inspect backup.pgb             # official POD Go Edit .pgb backup
 podgo pgb verify backup.pgb              # validate every record
 podgo pgb repack backup.pgb --out new.pgb
@@ -115,9 +118,24 @@ podgo backup info ~/hx-bundle
 podgo backup restore ~/hx-bundle       # flash writes
 ```
 
-`ir import/clear` and `backup restore` modify flash and are unvalidated on
-hardware in this tree; `backup capture/info` and `ir list/export` are
-read-only.
+`ir import/clear` and `backup restore` modify flash. `backup capture/info`
+and `ir list/export` are read-only.
+
+On POD Go, `backup capture DIR` recalls every stored preset over MIDI (no
+flash writes) and saves both a lossless `.blob` (full l6-helix body,
+including structural keys and footswitch/controller assignments that
+`.pgp` does not represent) and a POD Go Edit `.pgp`, plus
+`active-before.pgp`/`.blob` and `manifest.json`; it restores the original
+active slot at the end. `backup info DIR` reads the manifest.
+`backup restore DIR --setlist NAME --slot N` restores one slot;
+`backup restore DIR --all` restores the whole bundle. Both are flash
+writes: prefer the stored `.blob` (parsed and checked before writing;
+it preserves structural/assignment data that `.pgp` does not carry); if
+only `.pgp` is present, the importer borrows missing structural keys
+from the active preset body. POD Go `set-param`, chain write (op 21),
+save (op 71) and a single-slot `.pgp`+template restore were verified on
+hardware; the `.blob` restore branch and whole-bundle restore are
+implemented but have not been run on hardware in this tree.
 
 ### POD Go Edit `.pgb` backups
 
@@ -198,6 +216,10 @@ Offline only:
 
 - POD Go fixtures in `../tests/fixtures/` (real captures): l6-helix
   decode/rebuild, `.pgp` round-trips, editor mutations, controls labels.
+  Firmware 2.50 CabMicIr blocks omit the trailing `IrData` wire parameter;
+  both editor ports trim that catalog name when the value count is one less.
+  Extra trailing values (e.g. `Param6` on `HD2_ImpulseResponse1024Mono`)
+  are preserved in order as `ParamN` instead of being dropped.
 - HX: the real HX Stomp `preset.bin` fixture via `hx-proto`, the
   vendored `hx-proto`/`hx-usb` round-trip and replay suites, plus
   `hx_view` projection and catalog checks. New HX CLI commands are
@@ -207,9 +229,12 @@ Offline only:
 - Online/CI matrix: `.github/workflows/rust.yml` covers Linux tests and
   Windows/macOS builds.
 
-Hardware verification (real handshake, write pacing, preset save/recall
-and `.pgp`/`.hlx` round-trips into the editors) is manual; see
-`PARITY-CONTRACT.md` §Verification gaps.
+Hardware verification is manual; see `PARITY-CONTRACT.md` §Verification
+gaps. On a real POD Go (firmware `v2.01-19-g6e98447`, reported as 2.01
+though the device stores 2.50-era drifted parameter counts): full
+capture/read of all 256 stored presets, MIDI recall, `set-param`, chain
+write (op 21), save (op 71) and single-slot restore were exercised on a
+scratch preset. HX hardware has not been tested here.
 
 ## Credits / license
 

@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod backup;
 pub mod catalog;
 pub mod controls;
 pub mod device;

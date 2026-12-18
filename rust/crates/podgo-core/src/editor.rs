@@ -1283,12 +1283,26 @@ impl PresetEditor {
             .and_then(|n| n.get(PARAMS_VALUES))
             .map(Value::array)
             .unwrap_or(&[]);
-        if values.len() != order.len() {
+        let mut names = order.clone();
+        // Firmware 2.50 drifted from the catalog: CabMicIr dropped the
+        // trailing IrData param, and some models gained/lost trailing wires.
+        // Keep exports usable; raw blobs preserve exact values.
+        if values.len() + 1 == names.len() && names.last().map(String::as_str) == Some("IrData") {
+            names.pop();
+        }
+        if values.len() > names.len() {
+            for index in names.len()..values.len() {
+                names.push(format!("Param{}", index + 1));
+            }
+        } else if values.len() < names.len() {
+            names.truncate(values.len());
+        }
+        if values.len() != names.len() {
             return Err(Error::Invalid(format!(
                 "{}: {} values vs {} names",
                 info.name,
                 values.len(),
-                order.len()
+                names.len()
             )));
         }
         let mut block = Map::new();
@@ -1318,8 +1332,8 @@ impl PresetEditor {
             "@type".into(),
             info.model_type.map_or(Json::Null, |t| json!(t)),
         );
-        for (name, v) in order.iter().zip(values) {
-            block.insert(name.clone(), value_to_json(v));
+        for (name, value) in names.iter().zip(values) {
+            block.insert(name.clone(), value_to_json(value));
         }
         Ok(Json::Object(block))
     }
@@ -1557,6 +1571,65 @@ impl PresetEditor {
         Ok((Self::from_body(body), warnings))
     }
 
+    /// Import a `.pgp` while borrowing the structural keys that the `.pgp`
+    /// format does not carry (keys 1, 2, 6, 12, extra snapshot state and
+    /// globals) from a real POD Go body. Use this for pedal writes/restores.
+    pub fn from_pgp_with_template(
+        pgp: &Json,
+        template_body: &Value,
+    ) -> Result<(Self, Vec<String>)> {
+        let (built, warnings) = Self::from_pgp(pgp)?;
+        let mut body = template_body.clone();
+        for key in [0, 3, 4, 7] {
+            if let Some(value) = built.body.get(key) {
+                body.set(key, value.clone());
+            }
+        }
+        let mut globals = template_body
+            .get(5)
+            .cloned()
+            .unwrap_or_else(|| Value::Map(Vec::new()));
+        if let Some(tempo) = built.body.get(5).and_then(|g| g.get(16)) {
+            globals.set(16, tempo.clone());
+        }
+        body.set(5, globals);
+        let mut snapshots = template_body
+            .get(10)
+            .cloned()
+            .unwrap_or_else(|| Value::Map(Vec::new()));
+        if let Some(built_snaps) = built.body.get(10) {
+            for key in [6, 8] {
+                if let Some(value) = built_snaps.get(key) {
+                    snapshots.set(key, value.clone());
+                }
+            }
+            let template_ctl = template_body
+                .get(10)
+                .and_then(|s| s.get(10))
+                .map(Value::array)
+                .and_then(|list| list.first())
+                .and_then(|snap| snap.get(1))
+                .cloned();
+            let mut list = built_snaps
+                .get(10)
+                .map(Value::array)
+                .unwrap_or(&[])
+                .to_vec();
+            if let Some(ctl) = template_ctl {
+                for snap in &mut list {
+                    if let Value::Map(entries) = snap {
+                        if !entries.iter().any(|(key, _)| key.as_i64() == Some(1)) {
+                            entries.push((Value::Int(1), ctl.clone()));
+                        }
+                    }
+                }
+            }
+            snapshots.set(10, Value::Array(list));
+        }
+        body.set(10, snapshots);
+        Ok((Self::from_body(body), warnings))
+    }
+
     pub fn io_param_meta(io: Io) -> Vec<(&'static str, &'static str, catalog::ParamSpec)> {
         // Ranges come from the official io.models resource; labels mirror the
         // Python implementation's IO_PARAM_META.
@@ -1775,13 +1848,39 @@ fn pgp_to_output(value: &Json) -> Value {
 
 fn pgp_to_block(value: &Json, info: &catalog::ModelInfo) -> Value {
     let order = info.param_order.as_ref().expect("checked by caller");
-    let values: Vec<Value> = order
-        .iter()
-        .map(|p| match value.get(p) {
-            Some(v) => json_to_value(v),
-            None => catalog::default_value(info, p),
+    let mut values: Vec<Value> = Vec::new();
+    for name in order {
+        if let Some(raw) = value.get(name) {
+            values.push(json_to_value(raw));
+        } else if name == "IrData" {
+            // Firmware 2.50 dropped CabMicIr's trailing IrData wire value.
+            continue;
+        } else {
+            values.push(catalog::default_value(info, name));
+        }
+    }
+    let mut extras: Vec<(usize, &String)> = value
+        .as_object()
+        .map(|object| {
+            object
+                .iter()
+                .filter(|(key, _)| !key.starts_with('@') && !order.iter().any(|name| name == *key))
+                .map(|(key, _)| {
+                    let index = key
+                        .strip_prefix("Param")
+                        .and_then(|n| n.parse().ok())
+                        .unwrap_or(0);
+                    (index, key)
+                })
+                .collect()
         })
-        .collect();
+        .unwrap_or_default();
+    extras.sort_by_key(|(index, _)| *index);
+    for (_, key) in extras {
+        if let Some(raw) = value.get(key) {
+            values.push(json_to_value(raw));
+        }
+    }
     let n_extras = order.iter().filter(|p| p.starts_with('@')).count();
     let enabled = value
         .get("@enabled")
@@ -2190,6 +2289,81 @@ mod tests {
         assert_eq!(editor.footswitch_color_index_for(slot), 2);
         editor.clear_bypass_assign(slot).unwrap();
         assert!(!editor.bypass_assignments().contains_key(&slot));
+    }
+
+    #[test]
+    fn cab_mic_ir_omits_trailing_irdata_in_firmware_250() {
+        let message = include_bytes!("../../../../tests/fixtures/spec02_knob.bin");
+        let blob = crate::l6helix::extract_blob(message).expect("fixture");
+        let preset = crate::l6helix::parse_blob(&blob).expect("decode");
+        let mut editor = PresetEditor::new(preset);
+        let slot = (0..editor.chain_positions().len())
+            .find(|slot| editor.model_id(*slot).is_some())
+            .expect("a block");
+        let entry = editor.slot_entry_mut(slot).unwrap();
+        entry
+            .get_mut(ENTRY_PAYLOAD)
+            .unwrap()
+            .get_mut(BLK_MODEL)
+            .unwrap()
+            .set(MODEL_ID, Value::Int(548));
+        entry_params_node_mut(entry)
+            .unwrap()
+            .set(PARAMS_VALUES, Value::Array(vec![Value::F32(0.5); 7]));
+        let pgp = editor.to_pgp("CabMicIr").unwrap();
+        let block = pgp["data"]["tone"]["dsp0"]
+            .as_object()
+            .unwrap()
+            .values()
+            .find_map(|block| {
+                let block = block.as_object()?;
+                (block.get("@model").and_then(Json::as_str) == Some("HD2_CabMicIr_1x12USDeluxe"))
+                    .then_some(block)
+            })
+            .expect("mutated block is exported");
+        assert_eq!(block["@model"], "HD2_CabMicIr_1x12USDeluxe");
+        let params: Vec<&String> = block.keys().filter(|key| !key.starts_with('@')).collect();
+        assert_eq!(params.len(), 7);
+        assert!(!block.contains_key("IrData"));
+    }
+
+    #[test]
+    fn pgp_with_template_keeps_structural_body_keys() {
+        let message = include_bytes!("../../../../tests/fixtures/spec02_knob.bin");
+        let raw = crate::l6helix::extract_blob(message).expect("fixture");
+        let template = crate::l6helix::parse_blob(&raw).expect("decode").body;
+        let pgp: Json = serde_json::from_str(
+            &std::fs::read_to_string(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../../tests/fixtures/spec02_a.pgp"
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        let (editor, warnings) = PresetEditor::from_pgp_with_template(&pgp, &template).unwrap();
+        assert!(warnings.is_empty());
+        let body = editor.to_blob().unwrap();
+        let decoded = crate::l6helix::parse_blob(&body).unwrap().body;
+        for key in [1, 2, 6, 12] {
+            assert_eq!(
+                decoded.get(key).is_some(),
+                template.get(key).is_some(),
+                "template structural key {key} survives"
+            );
+        }
+        assert!(decoded.get(2).and_then(|m| m.get(0)).is_some());
+        assert!(decoded.get(2).and_then(|m| m.get(1)).is_some());
+        assert_eq!(
+            decoded.get(12).map(Value::array).map(<[Value]>::len),
+            template.get(12).map(Value::array).map(<[Value]>::len)
+        );
+        let snap = decoded
+            .get(10)
+            .and_then(|s| s.get(10))
+            .map(Value::array)
+            .and_then(|list| list.first())
+            .expect("snapshot");
+        assert!(snap.get(1).is_some(), "snapshot key 1 is present");
     }
 
     #[test]

@@ -167,7 +167,7 @@ enum Command {
         #[command(subcommand)]
         command: IrCommand,
     },
-    /// Whole-pedal backup bundles (HX only).
+    /// Backup bundles: HX full bundle or POD Go preset capture.
     Backup {
         #[command(subcommand)]
         command: BackupCommand,
@@ -205,12 +205,24 @@ enum IrCommand {
 
 #[derive(Subcommand)]
 enum BackupCommand {
-    /// Read the whole pedal into a backup bundle directory (read-only).
+    /// Capture presets into a directory (POD Go uses recall, no flash).
     Capture { dir: PathBuf },
     /// Show what a backup bundle contains without connecting.
     Info { dir: PathBuf },
-    /// Write a backup bundle back to the pedal (flash writes).
-    Restore { dir: PathBuf },
+    /// Restore a backup bundle to the pedal (flash writes): HX all parts,
+    /// POD Go requires `--all` or `--setlist` with `--slot`.
+    Restore {
+        dir: PathBuf,
+        /// POD Go: restrict the restore to this setlist (with --slot).
+        #[arg(long)]
+        setlist: Option<String>,
+        /// POD Go: restrict the restore to this slot (with --setlist).
+        #[arg(long)]
+        slot: Option<usize>,
+        /// POD Go: restore every preset in the manifest.
+        #[arg(long)]
+        all: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -498,7 +510,25 @@ pub(crate) fn run() -> Result<()> {
         } => {
             let text = std::fs::read_to_string(path)?;
             let pgp: Json = serde_json::from_str(&text)?;
-            let (editor, warnings) = PresetEditor::from_pgp(&pgp)?;
+            if !*write {
+                let (editor, warnings) = PresetEditor::from_pgp(&pgp)?;
+                if !warnings.is_empty() {
+                    eprintln!(
+                        "warnings: models outside the catalog: {}",
+                        warnings.join(", ")
+                    );
+                }
+                let blob = editor.to_blob()?;
+                println!("imported {} bytes", blob.len());
+                return Ok(());
+            }
+            let mut dev = connect(cli.product_id)?;
+            let podgo = dev
+                .as_podgo_mut()
+                .ok_or_else(|| anyhow!(".pgp import is only supported on POD Go"))?;
+            let active = podgo.active_blob()?;
+            let template = podgo_core::l6helix::parse_blob(&active)?.body;
+            let (editor, warnings) = PresetEditor::from_pgp_with_template(&pgp, &template)?;
             if !warnings.is_empty() {
                 eprintln!(
                     "warnings: models outside the catalog: {}",
@@ -507,13 +537,9 @@ pub(crate) fn run() -> Result<()> {
             }
             let blob = editor.to_blob()?;
             println!("imported {} bytes", blob.len());
-            if *write {
-                let mut dev = connect(cli.product_id)?;
-                let podgo = dev
-                    .as_podgo_mut()
-                    .ok_or_else(|| anyhow!(".pgp import is only supported on POD Go"))?;
-                let ok = podgo.write_chain_blob(&blob, Some(0))?;
-                println!("{}", if ok { "written" } else { "failed" });
+            let ok = podgo.write_chain_blob(&blob, Some(0))?;
+            println!("{}", if ok { "written" } else { "failed" });
+            if ok {
                 if let (Some(setlist), Some(slot)) = (setlist, slot) {
                     let setlist = resolve_podgo_setlist(podgo, setlist)?;
                     let name = pgp
@@ -728,22 +754,50 @@ fn backup_command(command: &BackupCommand, product_id: Option<u16>) -> Result<()
     match command {
         BackupCommand::Capture { dir } => {
             let mut dev = connect(product_id)?;
-            let hx = hx_device(&mut dev, "backup capture")?;
-            let manifest = hx.backup_capture(dir)?;
-            println!(
-                "captured {} ({}), firmware {}: {} setlists, {} presets, {} IRs, {} globals -> {}",
-                manifest.device,
-                manifest.captured,
-                manifest.firmware,
-                manifest.setlists.len(),
-                manifest
-                    .setlist_presets()
-                    .map(<[String]>::len)
-                    .sum::<usize>(),
-                manifest.irs.len(),
-                manifest.globals,
-                dir.display()
-            );
+            match &mut dev {
+                Connected::PodGo(podgo) => {
+                    let report = podgo_core::backup::capture_podgo_presets(
+                        podgo,
+                        dir,
+                        |done, total, name| {
+                            if done == 1 || done == total || done % 16 == 0 {
+                                println!("captured {done}/{total} {name:?}");
+                            }
+                        },
+                    )?;
+                    println!(
+                        "captured {} POD Go presets ({} empty slots skipped, {} failed) -> {}",
+                        report.captured,
+                        report.skipped,
+                        report.failed.len(),
+                        report.directory.display()
+                    );
+                    println!(
+                        "initial preset {:?} restored: {}",
+                        report.initial.name, report.initial_restored
+                    );
+                    for failure in report.failed {
+                        eprintln!("warning: {failure}");
+                    }
+                }
+                Connected::Hx(hx) => {
+                    let manifest = hx.backup_capture(dir)?;
+                    println!(
+                        "captured {} ({}), firmware {}: {} setlists, {} presets, {} IRs, {} globals -> {}",
+                        manifest.device,
+                        manifest.captured,
+                        manifest.firmware,
+                        manifest.setlists.len(),
+                        manifest
+                            .setlist_presets()
+                            .map(<[String]>::len)
+                            .sum::<usize>(),
+                        manifest.irs.len(),
+                        manifest.globals,
+                        dir.display()
+                    );
+                }
+            }
             Ok(())
         }
         BackupCommand::Info { dir } => {
@@ -763,12 +817,61 @@ fn backup_command(command: &BackupCommand, product_id: Option<u16>) -> Result<()
             println!("globals\t{}", manifest.globals);
             Ok(())
         }
-        BackupCommand::Restore { dir } => {
+        BackupCommand::Restore {
+            dir,
+            setlist,
+            slot,
+            all,
+        } => {
             let mut dev = connect(product_id)?;
-            let hx = hx_device(&mut dev, "backup restore")?;
-            hx.backup_restore(dir)?;
-            println!("restored {} onto the pedal", dir.display());
-            Ok(())
+            match &mut dev {
+                Connected::PodGo(podgo) => {
+                    let selection = if *all {
+                        None
+                    } else {
+                        match (setlist, slot) {
+                            (Some(raw), Some(slot)) => {
+                                let setlist = resolve_podgo_setlist(podgo, raw)?;
+                                Some((setlist, *slot))
+                            }
+                            _ => bail!("POD Go restore needs --all or --setlist NAME --slot N"),
+                        }
+                    };
+                    let report = podgo_core::backup::restore_podgo_presets(
+                        podgo,
+                        dir,
+                        selection,
+                        |done, total, name| {
+                            if done == total || done % 8 == 0 {
+                                println!("restored {done}/{total} {name:?}");
+                            }
+                        },
+                    )?;
+                    println!(
+                        "restored {}/{} presets ({} failed) -> {}",
+                        report.restored,
+                        report.total,
+                        report.failed.len(),
+                        dir.display()
+                    );
+                    println!(
+                        "initial preset {:?} restored: {}",
+                        report.initial.name, report.initial_restored
+                    );
+                    for failure in report.failed {
+                        eprintln!("warning: {failure}");
+                    }
+                    Ok(())
+                }
+                Connected::Hx(hx) => {
+                    if *all || setlist.is_some() || slot.is_some() {
+                        bail!("HX restore does not take --all/--setlist/--slot");
+                    }
+                    hx.backup_restore(dir)?;
+                    println!("restored {} onto the pedal", dir.display());
+                    Ok(())
+                }
+            }
         }
     }
 }

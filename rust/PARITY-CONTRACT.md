@@ -123,11 +123,31 @@ hardware checklist is signed off; cut-over deletes it.
 
 ## 7. Verification gaps (hardware)
 
-- POD Go: full 5-packet handshake, chunk offsets, write cursor pacing,
-  event burst drain, `set_param`/op 21/save echoes, `.pgp` re-import into
-  POD Go Edit; GUI drag/drop, snapshot rename, copy/paste, bypass and
-  assignment writes; reading all stored presets/IRs for a live `.pgb`
-  capture.
+Validated on a real POD Go (`0e41:4247`, firmware string
+`v2.01-19-g6e98447`, which has the 2.50 param-count drifts):
+
+- Handshake (read + write channels), preset stream/setlist read, active
+  preset/info read, MIDI recall (`CC32` + program change), and raw read
+  of all 256 stored presets for a complete backup bundle.
+- `set-param` on a scratch preset, chain blob write (op 21), save
+  (op 71) with retry after the expected write-session resync, save
+  verification after recall away/back, and single-slot restore
+  reconstructed through the `.pgp`+template path. (The `.blob` restore
+  branch and whole-bundle restore are implemented but not yet run on
+  hardware.)
+- Firmware 2.50 wire drift: CabMicIr 7 values (no `IrData`) and
+  ImpulseResponse 6 values (`Param6`); raw `.blob` is the lossless
+  backup, `.pgp` fallback retains structural keys from the active body.
+- A `.pgp` export/import round-trip into the device was verified through
+  the single-slot restore path; direct `.pgp` import into POD Go Edit was
+  not tested (proprietary app not run here).
+
+Still unverified:
+
+- POD Go: whole-bundle (all slots/setlists) restore in one run; real
+  snapshot rename/copy-paste/bypass/controller/assignment writes and
+  GUI drag/drop; event-burst live sync under load; POD Go IR management;
+  official `.pgb` capture/restore; per-slot object-14 checksum formula.
 - HX / Helix: opening each of the six product IDs in this wrapper, typed
   parameter send for paired Amp+Cab, model/clear/move round-trips,
   snapshot select, save/recall, and a full GUI session. The protocol
