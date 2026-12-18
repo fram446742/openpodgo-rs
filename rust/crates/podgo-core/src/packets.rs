@@ -108,7 +108,7 @@ pub fn build_vendor_open(template: &[u8], payload: &Value, seq: u8) -> Result<Ve
     pkt.extend_from_slice(&(body.len() as u16).to_le_bytes());
     pkt.extend_from_slice(&[0x00, 0x00]);
     pkt.extend_from_slice(&body);
-    while pkt.len() % 4 != 0 {
+    while !pkt.len().is_multiple_of(4) {
         pkt.push(0);
     }
     Ok(pkt)
@@ -160,7 +160,7 @@ pub fn build_vendor_write(payload: &Value, seq: u8, cmd: u8, cursor: u32) -> Res
     pkt.extend_from_slice(&(body.len() as u16).to_le_bytes());
     pkt.extend_from_slice(&[0x00, 0x00]);
     pkt.extend_from_slice(&body);
-    while pkt.len() % 4 != 0 {
+    while !pkt.len().is_multiple_of(4) {
         pkt.push(0);
     }
     Ok(pkt)

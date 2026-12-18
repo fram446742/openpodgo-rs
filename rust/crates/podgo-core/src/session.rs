@@ -181,18 +181,13 @@ impl WriteSession {
 
     fn drain_frames(&mut self, transport: &mut dyn Transport, timeout: Duration) -> Vec<u8> {
         let mut echo = Vec::new();
-        loop {
-            match transport.read(timeout) {
-                Ok(resp) => {
-                    if resp.len() > 24
-                        && packets::WRITE_FRAMED_SUBHEADERS
-                            .iter()
-                            .any(|s| *s == &resp[16..20])
-                    {
-                        echo = resp;
-                    }
-                }
-                Err(_) => break,
+        while let Ok(resp) = transport.read(timeout) {
+            if resp.len() > 24
+                && packets::WRITE_FRAMED_SUBHEADERS
+                    .iter()
+                    .any(|s| *s == &resp[16..20])
+            {
+                echo = resp;
             }
         }
         echo
@@ -318,11 +313,7 @@ impl EventSession {
         let poll = packets::build_event_poll(seq, self.cursor);
         let _ = transport.write(&poll, crate::usb::OP_TIMEOUT);
         let mut frames = Vec::new();
-        loop {
-            let resp = match transport.read(Self::POLL_TIMEOUT) {
-                Ok(r) => r,
-                Err(_) => break,
-            };
+        while let Ok(resp) = transport.read(Self::POLL_TIMEOUT) {
             if resp.len() < 12 || resp[4..6] != [0xf0, 0x03] || resp[11] != 0x04 {
                 break;
             }

@@ -3,7 +3,7 @@
 
 // Clap's generated `Command` builder for the growing CLI is stack-heavy in
 // debug builds; the CLI process starts once and this is not a hot path.
-#![allow(clippy::large_unopt_stack_frames)]
+#![allow(unknown_lints, clippy::large_unopt_stack_frames)]
 
 mod cli;
 #[cfg(feature = "gui")]
