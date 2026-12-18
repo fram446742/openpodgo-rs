@@ -233,6 +233,7 @@ fn hx_params(model: Option<&HxModel>, values: &[f32], model_slot: i64) -> Vec<Pa
                     name: param.name.clone(),
                     value: hx_param_value(kind, *raw),
                     kind,
+                    labels: None,
                 }
             } else {
                 ParamView {
@@ -244,6 +245,7 @@ fn hx_params(model: Option<&HxModel>, values: &[f32], model_slot: i64) -> Vec<Pa
                         min: -1.0,
                         max: 1.0,
                     },
+                    labels: None,
                 }
             }
         })

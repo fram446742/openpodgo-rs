@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 pub mod catalog;
+pub mod controls;
 pub mod device;
 pub mod editor;
 pub mod error;

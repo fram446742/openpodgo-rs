@@ -1590,6 +1590,96 @@ impl App {
     }
 }
 
+fn render_value_control(
+    ui: &mut egui::Ui,
+    param: &ParamView,
+    value: ParamValue,
+    scope: &'static str,
+    slider_width: f32,
+) -> (ParamValue, bool) {
+    if let Some(labels) = param.labels.as_ref().filter(|labels| labels.len() >= 2) {
+        let base = match param.kind {
+            ParamKind::Int { min, .. } => min,
+            ParamKind::Float { min, .. } => min as i64,
+            ParamKind::Bool => 0,
+        };
+        let max_index = labels.len() as i64 - 1;
+        let index_of = |value: ParamValue| -> i64 {
+            match value {
+                ParamValue::Bool(on) => i64::from(on),
+                ParamValue::Int(n) => n - base,
+                ParamValue::Float(x) => (f64::from(x) - base as f64).round() as i64,
+            }
+            .clamp(0, max_index)
+        };
+        let mut index = index_of(value) as usize;
+        let before = index;
+        egui::ComboBox::from_id_salt((scope, param.model_slot, param.index))
+            .selected_text(labels[index].as_str())
+            .width(180.0)
+            .show_ui(ui, |ui| {
+                for (i, label) in labels.iter().enumerate() {
+                    ui.selectable_value(&mut index, i, label);
+                }
+            });
+        if index == before {
+            return (value, false);
+        }
+        let next = match param.kind {
+            ParamKind::Bool => ParamValue::Bool(index != 0),
+            ParamKind::Int { min, .. } => ParamValue::Int(min + index as i64),
+            ParamKind::Float { min, .. } => ParamValue::Float(min + index as f32),
+        };
+        return (next, true);
+    }
+    match param.kind {
+        ParamKind::Bool => {
+            let mut on = matches!(value, ParamValue::Bool(true));
+            let label = if on { "On" } else { "Off" };
+            let changed = ui.checkbox(&mut on, label).changed();
+            (ParamValue::Bool(on), changed)
+        }
+        ParamKind::Int { min, max } => {
+            let mut n = match value {
+                ParamValue::Int(n) => n,
+                _ => 0,
+            };
+            let changed = if max > min {
+                ui.add_sized(
+                    [slider_width, 20.0],
+                    egui::Slider::new(&mut n, min..=max)
+                        .clamping(egui::SliderClamping::Always)
+                        .show_value(true),
+                )
+                .changed()
+            } else {
+                ui.add_sized(
+                    [130.0, 20.0],
+                    egui::DragValue::new(&mut n).range(min..=max).speed(1.0),
+                )
+                .changed()
+            };
+            (ParamValue::Int(n), changed)
+        }
+        ParamKind::Float { min, max } => {
+            let mut x = value.as_f32();
+            let changed = if (max - min).abs() < f32::EPSILON {
+                ui.add_sized([130.0, 20.0], egui::DragValue::new(&mut x).speed(0.01))
+                    .changed()
+            } else {
+                ui.add_sized(
+                    [slider_width, 20.0],
+                    egui::Slider::new(&mut x, min..=max)
+                        .clamping(egui::SliderClamping::Always)
+                        .show_value(true),
+                )
+                .changed()
+            };
+            (ParamValue::Float(x), changed)
+        }
+    }
+}
+
 fn render_param_rows(
     ui: &mut egui::Ui,
     params: &[ParamView],
@@ -1606,50 +1696,10 @@ fn render_param_rows(
                 [150.0, 20.0],
                 egui::Label::new(RichText::new(&param.name).size(12.0).color(TEXT)),
             );
-            match param.kind {
-                ParamKind::Bool => {
-                    let mut on = matches!(value, ParamValue::Bool(true));
-                    let label = if on { "On" } else { "Off" };
-                    if ui.checkbox(&mut on, label).changed() {
-                        value = ParamValue::Bool(on);
-                        changed = true;
-                    }
-                }
-                ParamKind::Int { min, max } => {
-                    let mut n = match value {
-                        ParamValue::Int(n) => n,
-                        _ => 0,
-                    };
-                    if ui
-                        .add_sized(
-                            [150.0, 20.0],
-                            egui::DragValue::new(&mut n).range(min..=max).speed(1.0),
-                        )
-                        .changed()
-                    {
-                        value = ParamValue::Int(n);
-                        changed = true;
-                    }
-                }
-                ParamKind::Float { min, max } => {
-                    let mut x = value.as_f32();
-                    let changed_now = if (max - min).abs() < f32::EPSILON {
-                        ui.add_sized([150.0, 20.0], egui::DragValue::new(&mut x).speed(0.01))
-                            .changed()
-                    } else {
-                        ui.add_sized(
-                            [220.0, 20.0],
-                            egui::Slider::new(&mut x, min..=max)
-                                .clamping(egui::SliderClamping::Always)
-                                .show_value(true),
-                        )
-                        .changed()
-                    };
-                    if changed_now {
-                        value = ParamValue::Float(x);
-                        changed = true;
-                    }
-                }
+            let (next, changed_now) = render_value_control(ui, param, value, "block", 220.0);
+            if changed_now {
+                value = next;
+                changed = true;
             }
             if ui
                 .button(RichText::new("Send").size(11.0))
@@ -1692,49 +1742,10 @@ fn render_io_rows(ui: &mut egui::Ui, io: Io, params: &[ParamView], actions: &mut
                 [130.0, 20.0],
                 egui::Label::new(RichText::new(&param.name).size(12.0).color(TEXT)),
             );
-            match param.kind {
-                ParamKind::Bool => {
-                    let mut on = matches!(value, ParamValue::Bool(true));
-                    if ui.checkbox(&mut on, "").changed() {
-                        value = ParamValue::Bool(on);
-                        changed = true;
-                    }
-                }
-                ParamKind::Int { min, max } => {
-                    let mut n = match value {
-                        ParamValue::Int(n) => n,
-                        _ => 0,
-                    };
-                    if ui
-                        .add_sized([130.0, 20.0], egui::DragValue::new(&mut n).range(min..=max))
-                        .changed()
-                    {
-                        value = ParamValue::Int(n);
-                        changed = true;
-                    }
-                }
-                ParamKind::Float { min, max } => {
-                    let mut x = value.as_f32();
-                    if (max - min).abs() < f32::EPSILON {
-                        if ui
-                            .add_sized([130.0, 20.0], egui::DragValue::new(&mut x).speed(0.01))
-                            .changed()
-                        {
-                            value = ParamValue::Float(x);
-                            changed = true;
-                        }
-                    } else if ui
-                        .add_sized(
-                            [180.0, 20.0],
-                            egui::Slider::new(&mut x, min..=max)
-                                .clamping(egui::SliderClamping::Always),
-                        )
-                        .changed()
-                    {
-                        value = ParamValue::Float(x);
-                        changed = true;
-                    }
-                }
+            let (next, changed_now) = render_value_control(ui, param, value, "io", 180.0);
+            if changed_now {
+                value = next;
+                changed = true;
             }
             if ui.small_button("Send").clicked() {
                 send = true;

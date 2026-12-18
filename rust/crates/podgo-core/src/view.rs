@@ -5,6 +5,7 @@
 //! HX document are projected into this shape, so the GUI has one renderer.
 
 use crate::catalog::{self, ParamSpec};
+use crate::controls;
 use crate::editor::{Io, PresetEditor};
 use crate::l6helix::Preset;
 use crate::value::Value;
@@ -86,6 +87,9 @@ pub struct ParamView {
     pub name: String,
     pub value: ParamValue,
     pub kind: ParamKind,
+    /// Labelled discrete choices (bool, selector) when the catalog defines
+    /// them; `None` means render a checkbox/slider/drag control.
+    pub labels: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone)]
@@ -229,6 +233,32 @@ fn spec_value(spec: Option<&ParamSpec>, value: &Value) -> ParamValue {
     }
 }
 
+fn spec_labels(spec: Option<&ParamSpec>, kind: ParamKind) -> Option<Vec<String>> {
+    let control = spec
+        .and_then(|s| s.display_type.as_deref())
+        .and_then(controls::control_spec);
+    match kind {
+        ParamKind::Bool => {
+            let labels = control
+                .and_then(|c| c.labels.as_ref())
+                .filter(|labels| labels.len() == 2);
+            Some(
+                labels
+                    .cloned()
+                    .unwrap_or_else(|| vec!["Off".into(), "On".into()]),
+            )
+        }
+        ParamKind::Int { min, max } => {
+            let control = control?;
+            let is_discrete = spec.is_some_and(|s| s.value_type == Some(0)) || control.is_discrete;
+            let labels = control.labels.as_ref()?;
+            (is_discrete && max >= min && labels.len() as i64 == max - min + 1)
+                .then(|| labels.clone())
+        }
+        ParamKind::Float { .. } => None,
+    }
+}
+
 fn podgo_io_params(editor: &PresetEditor, io: Io) -> Vec<ParamView> {
     let Ok(values) = editor.io_values(io) else {
         return Vec::new();
@@ -238,12 +268,14 @@ fn podgo_io_params(editor: &PresetEditor, io: Io) -> Vec<ParamView> {
         .enumerate()
         .filter_map(|(index, (_, name, spec))| {
             let value = values.get(index)?;
+            let kind = spec_kind(Some(&spec), value);
             Some(ParamView {
                 index,
                 model_slot: 0,
                 name: name.to_string(),
                 value: spec_value(Some(&spec), value),
-                kind: spec_kind(Some(&spec), value),
+                kind,
+                labels: spec_labels(Some(&spec), kind),
             })
         })
         .collect()
@@ -278,12 +310,14 @@ fn podgo_block(slot: usize, wire: i64, block: &crate::l6helix::Block) -> BlockVi
                 .cloned()
                 .unwrap_or_else(|| format!("Param {}", index + 1));
             let spec = info.and_then(|info| info.params.get(&pname));
+            let kind = spec_kind(spec, value);
             ParamView {
                 index,
                 model_slot: 0,
                 name: pname,
                 value: spec_value(spec, value),
-                kind: spec_kind(spec, value),
+                kind,
+                labels: spec_labels(spec, kind),
             }
         })
         .collect();
