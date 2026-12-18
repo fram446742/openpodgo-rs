@@ -4,6 +4,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
 use podgo_core::editor::PresetEditor;
 use podgo_core::midi::MidiOut;
+use podgo_core::pgb::PgbFile;
 use podgo_core::{
     BlockView, ChainItem, Connected, Family, ParamKind, ParamValue, ParamView, PresetView,
     list_attached,
@@ -124,10 +125,38 @@ enum Command {
         #[arg(long)]
         slot: Option<i64>,
     },
+    /// Inspect, verify or repack a POD Go Edit .pgb backup (offline).
+    Pgb {
+        #[command(subcommand)]
+        command: PgbCommand,
+    },
     /// MIDI commands, independent of the vendor session.
     Mid {
         #[command(subcommand)]
         command: MidCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum PgbCommand {
+    /// Print metadata, setlists and IR slots of a .pgb backup.
+    Inspect {
+        path: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Parse and validate every record of a .pgb backup.
+    Verify { path: PathBuf },
+    /// Read a .pgb and write it again from its decoded records.
+    Repack { path: PathBuf, out: PathBuf },
+    /// Extract one preset from a .pgb backup as a POD Go Edit .pgp file.
+    ExportPgp {
+        path: PathBuf,
+        #[arg(long, default_value_t = 0)]
+        setlist: u8,
+        #[arg(long, default_value_t = 0)]
+        slot: usize,
+        out: PathBuf,
     },
 }
 
@@ -421,9 +450,113 @@ pub(crate) fn run() -> Result<()> {
             }
             Ok(())
         }
+        Command::Pgb { command } => pgb_command(command),
         Command::Mid { .. } => unreachable!(),
         #[cfg(feature = "gui")]
         Command::Gui => unreachable!(),
+    }
+}
+
+fn pgb_command(command: &PgbCommand) -> Result<()> {
+    match command {
+        PgbCommand::Inspect { path, json } => {
+            let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+            let file = PgbFile::decode(&bytes)?;
+            let summary = file.summary()?;
+            if *json {
+                let value = json!({
+                    "file": path,
+                    "bytes": bytes.len(),
+                    "records": file.records.len(),
+                    "device": format!("{:#010x}", summary.idgp.device),
+                    "device_version": format!("{:#010x}", summary.idgp.device_version),
+                    "build": format!("{:#010x}", summary.idgp.build),
+                    "timestamp": summary.idgp.timestamp,
+                    "comment": summary.comment,
+                    "setlist_names": summary.setlist_names,
+                    "setlists": summary.setlists.iter().map(|s| json!({
+                        "index": s.index, "name": s.name,
+                        "presets": s.presets, "nonempty": s.nonempty,
+                    })).collect::<Vec<_>>(),
+                    "ir_slots": summary.ir_slots,
+                    "model_data_entries": summary.model_data_entries,
+                    "globals": summary.globals,
+                });
+                println!("{}", serde_json::to_string_pretty(&value)?);
+            } else {
+                println!(
+                    "file\t{}\t{} bytes\t{} records",
+                    path.display(),
+                    bytes.len(),
+                    file.records.len()
+                );
+                println!(
+                    "device\t{:#010x}\tversion\t{:#010x}\tbuild\t{:#010x}\ttimestamp\t{}",
+                    summary.idgp.device,
+                    summary.idgp.device_version,
+                    summary.idgp.build,
+                    summary.idgp.timestamp
+                );
+                if let Some(comment) = &summary.comment {
+                    println!("comment\t{comment}");
+                }
+                println!("setlist names\t{}", summary.setlist_names.join(", "));
+                for setlist in &summary.setlists {
+                    println!(
+                        "setlist\t{}\t{}\t{}/{} presets",
+                        setlist.index, setlist.name, setlist.nonempty, setlist.presets
+                    );
+                }
+                println!("IR slots\t{}", summary.ir_slots.len());
+                if let Some(models) = summary.model_data_entries {
+                    println!("model metadata entries\t{models}");
+                }
+                println!("globals\t{}", summary.globals.join(", "));
+            }
+            Ok(())
+        }
+        PgbCommand::Verify { path } => {
+            let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+            let file = PgbFile::decode(&bytes)?;
+            let summary = file.summary()?;
+            println!(
+                "ok\t{}\t{} bytes\t{} records\t{} setlists\t{} IR slots",
+                path.display(),
+                bytes.len(),
+                file.records.len(),
+                summary.setlists.len(),
+                summary.ir_slots.len()
+            );
+            Ok(())
+        }
+        PgbCommand::Repack { path, out } => {
+            let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+            let file = PgbFile::decode(&bytes)?;
+            let encoded = file.encode()?;
+            std::fs::write(out, &encoded).with_context(|| format!("write {}", out.display()))?;
+            PgbFile::decode(&encoded)?
+                .validate()
+                .context("repacked .pgb failed validation")?;
+            println!("repacked {} bytes -> {}", encoded.len(), out.display());
+            Ok(())
+        }
+        PgbCommand::ExportPgp {
+            path,
+            setlist,
+            slot,
+            out,
+        } => {
+            let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+            let file = PgbFile::decode(&bytes)?;
+            let pgp = file.preset_to_pgp(*setlist, *slot)?;
+            let text = serde_json::to_string_pretty(&pgp)? + "\n";
+            std::fs::write(out, text).with_context(|| format!("write {}", out.display()))?;
+            println!(
+                "exported setlist {setlist} slot {slot} -> {}",
+                out.display()
+            );
+            Ok(())
+        }
     }
 }
 

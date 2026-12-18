@@ -345,7 +345,72 @@ impl App {
         self.send(Cmd::ReadActive);
     }
 
+    fn undo_redo(&mut self, undo: bool) {
+        let Some(editor) = self.editor.as_mut() else {
+            return;
+        };
+        let changed = if undo { editor.undo() } else { editor.redo() };
+        if changed {
+            self.send_podgo_blob(None);
+            self.sync_podgo_view();
+            self.dirty = true;
+        }
+    }
+
+    fn step_preset(&mut self, delta: isize) {
+        if !self.connected || self.presets.is_empty() {
+            return;
+        }
+        let current = self
+            .state
+            .as_ref()
+            .and_then(|state| {
+                (state.setlist as usize == self.setlist_sel).then(|| {
+                    self.presets
+                        .iter()
+                        .position(|preset| preset.slot as i64 == state.slot)
+                })?
+            })
+            .or(self.selected_preset)
+            .unwrap_or(0);
+        let next = (current as isize + delta).clamp(0, self.presets.len() as isize - 1) as usize;
+        let entry = self.presets[next].clone();
+        self.selected_preset = Some(next);
+        self.send(Cmd::Recall {
+            setlist: self.setlist_sel as i64,
+            slot: entry.slot as i64,
+        });
+    }
+
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        let redo_mods = egui::Modifiers {
+            shift: true,
+            ..egui::Modifiers::COMMAND
+        };
+        let redo = ctx.input_mut(|input| {
+            input.consume_key(redo_mods, egui::Key::Z)
+                || input.consume_key(egui::Modifiers::COMMAND, egui::Key::Y)
+        });
+        let undo = ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Z));
+        if undo {
+            self.undo_redo(true);
+        } else if redo {
+            self.undo_redo(false);
+        }
+        if self.connected
+            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::S))
+        {
+            self.save_now();
+        }
+    }
+
     fn send_podgo_blob(&mut self, block: Option<i64>) {
+        if !self.connected {
+            return;
+        }
         let Some(editor) = &self.editor else {
             return;
         };
@@ -713,6 +778,86 @@ impl App {
         let mut save = false;
         let mut snapshot_click: Option<usize> = None;
         let mut device_sel = self.device_sel;
+        let mut menu_import = false;
+        let mut menu_export = false;
+        let mut menu_undo = false;
+        let mut menu_redo = false;
+        let can_undo = self.editor.as_ref().is_some_and(|editor| editor.can_undo());
+        let can_redo = self.editor.as_ref().is_some_and(|editor| editor.can_redo());
+        let connected = self.connected;
+        let has_presets = !self.presets.is_empty();
+
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.menu_button("File", |ui| {
+                if ui.button("Import .pgp…").clicked() {
+                    menu_import = true;
+                    ui.close();
+                }
+                if ui.button("Export .pgp…").clicked() {
+                    menu_export = true;
+                    ui.close();
+                }
+                ui.separator();
+                if ui
+                    .add_enabled(connected, egui::Button::new("Save to slot"))
+                    .clicked()
+                {
+                    save = true;
+                    ui.close();
+                }
+            });
+            ui.menu_button("Edit", |ui| {
+                if ui
+                    .add_enabled(can_undo, egui::Button::new("Undo\tCtrl+Z"))
+                    .clicked()
+                {
+                    menu_undo = true;
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(can_redo, egui::Button::new("Redo\tCtrl+Shift+Z"))
+                    .clicked()
+                {
+                    menu_redo = true;
+                    ui.close();
+                }
+            });
+            ui.menu_button("Device", |ui| {
+                if ui
+                    .add_enabled(!connected, egui::Button::new("Scan"))
+                    .clicked()
+                {
+                    scan = true;
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(connected, egui::Button::new("Reload preset"))
+                    .clicked()
+                {
+                    reload = true;
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(connected, egui::Button::new("Disconnect"))
+                    .clicked()
+                {
+                    disconnect = true;
+                    ui.close();
+                }
+            });
+        });
+        if menu_import {
+            self.pick_import_pgp();
+        }
+        if menu_export {
+            self.pick_export_pgp();
+        }
+        if menu_undo {
+            self.undo_redo(true);
+        }
+        if menu_redo {
+            self.undo_redo(false);
+        }
 
         ui.horizontal(|ui| {
             ui.label(RichText::new("OpenPODGo").size(20.0).strong().color(TEXT));
@@ -764,6 +909,14 @@ impl App {
                 });
             } else {
                 ui.label(RichText::new(&self.device_name).strong().color(TEXT));
+                ui.add_enabled_ui(has_presets, |ui| {
+                    if ui.button("Prev").clicked() {
+                        self.step_preset(-1);
+                    }
+                    if ui.button("Next").clicked() {
+                        self.step_preset(1);
+                    }
+                });
                 if ui.button("Reload").clicked() {
                     reload = true;
                 }
@@ -997,6 +1150,8 @@ impl App {
         };
 
         let mut selected = self.selected_block;
+        let mut move_request: Option<(usize, usize)> = None;
+        let mut toggle_request: Option<(usize, bool)> = None;
         ui.horizontal(|ui| {
             ui.heading(RichText::new("Signal chain").size(18.0).color(TEXT));
             ui.label(
@@ -1009,6 +1164,11 @@ impl App {
             }
         });
         ui.add_space(4.0);
+
+        let dragging = egui::DragAndDrop::payload::<usize>(ui.ctx()).map(|slot| *slot);
+        let pointer = ui.ctx().pointer_interact_pos();
+        let released = ui.input(|input| input.pointer.any_released());
+        let mut hover_target: Option<usize> = None;
 
         egui::ScrollArea::vertical()
             .id_salt("chain_scroll")
@@ -1038,9 +1198,34 @@ impl App {
                                     }
                                 }
                                 ChainItem::Block(block) => {
-                                    if block_card(ui, block, selected == Some(block.slot)).clicked()
-                                    {
+                                    let response =
+                                        block_card(ui, block, selected == Some(block.slot));
+                                    if response.dragged() {
+                                        egui::DragAndDrop::set_payload(ui.ctx(), block.slot);
+                                    }
+                                    if response.clicked() {
                                         selected = Some(block.slot);
+                                    }
+                                    if response.double_clicked() {
+                                        selected = Some(block.slot);
+                                        toggle_request = Some((block.slot, !block.enabled));
+                                    }
+                                    if let (Some(from), Some(pos)) = (dragging, pointer) {
+                                        if from != block.slot && response.rect.contains(pos) {
+                                            hover_target = Some(block.slot);
+                                            let x = if pos.x < response.rect.center().x {
+                                                response.rect.left()
+                                            } else {
+                                                response.rect.right()
+                                            };
+                                            ui.painter().line_segment(
+                                                [
+                                                    Pos2::new(x, response.rect.top() - 4.0),
+                                                    Pos2::new(x, response.rect.bottom() + 4.0),
+                                                ],
+                                                Stroke::new(2.5, ACCENT),
+                                            );
+                                        }
                                     }
                                 }
                             }
@@ -1049,7 +1234,24 @@ impl App {
                     ui.add_space(6.0);
                 }
             });
+
+        if released {
+            if let (Some(from), Some(to)) = (dragging, hover_target) {
+                if from != to {
+                    move_request = Some((from, to));
+                }
+            }
+            if dragging.is_some() {
+                egui::DragAndDrop::clear_payload(ui.ctx());
+            }
+        }
         self.selected_block = selected;
+        if let Some((from, to)) = move_request {
+            self.do_move(from, to);
+        }
+        if let Some((slot, enabled)) = toggle_request {
+            self.do_bypass(slot, enabled);
+        }
     }
 
     // --- inspector ---------------------------------------------------------
@@ -1515,17 +1717,11 @@ impl App {
         });
 
         self.save_setlist = save_setlist.min(self.setlists.len().saturating_sub(1));
-        if undo || redo {
-            if let Some(editor) = self.editor.as_mut() {
-                if undo {
-                    editor.undo();
-                } else {
-                    editor.redo();
-                }
-                self.send_podgo_blob(None);
-                self.sync_podgo_view();
-                self.dirty = true;
-            }
+        if undo {
+            self.undo_redo(true);
+        }
+        if redo {
+            self.undo_redo(false);
         }
         if save {
             self.save_now();
@@ -1538,6 +1734,42 @@ impl App {
         }
         if log_toggle {
             self.show_log = !self.show_log;
+        }
+    }
+
+    fn pick_import_pgp(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("POD Go Edit preset", &["pgp"])
+            .set_title("Import POD Go Edit .pgp")
+            .pick_file()
+        {
+            self.file_path = path.display().to_string();
+            self.import_pgp();
+        }
+    }
+
+    fn pick_export_pgp(&mut self) {
+        if self.family == Some(Family::Hx) {
+            self.log("error: .pgp export is only supported on POD Go");
+            return;
+        }
+        if self.editor.is_none() {
+            self.log("error: no POD Go preset loaded (import a .pgp first)");
+            return;
+        }
+        let filename = if self.save_name.trim().is_empty() {
+            "preset.pgp".to_string()
+        } else {
+            format!("{}.pgp", self.save_name.trim())
+        };
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("POD Go Edit preset", &["pgp"])
+            .set_title("Export POD Go Edit .pgp")
+            .set_file_name(filename)
+            .save_file()
+        {
+            self.file_path = path.display().to_string();
+            self.export_pgp();
         }
     }
 
@@ -1769,7 +2001,8 @@ fn render_io_rows(ui: &mut egui::Ui, io: Io, params: &[ParamView], actions: &mut
 }
 
 fn block_card(ui: &mut egui::Ui, block: &BlockView, selected: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(184.0, 58.0), egui::Sense::click());
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(184.0, 58.0), egui::Sense::click_and_drag());
     let fill = if selected {
         CARD_SELECTED
     } else if response.hovered() {
@@ -1850,6 +2083,7 @@ impl eframe::App for App {
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = root.ctx().clone();
         self.drain_events();
+        self.handle_shortcuts(&ctx);
 
         egui::Panel::top("top").show(root, |ui| self.top_bar(ui));
         egui::Panel::bottom("bottom").show(root, |ui| self.bottom_bar(ui));

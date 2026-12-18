@@ -12,13 +12,14 @@ path = "src/main.rs"
 
 [features]
 default = ["gui"]
-gui = ["dep:eframe"]
+gui = ["dep:eframe", "dep:rfd"]
 
 [dependencies]
 podgo-core.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 eframe = { workspace = true, optional = true }
+rfd = { workspace = true, optional = true }
 serde_json.workspace = true
 log.workspace = true
 env_logger.workspace = true

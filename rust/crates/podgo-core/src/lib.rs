@@ -14,6 +14,7 @@ pub mod l6helix;
 pub mod line6;
 pub mod midi;
 pub mod packets;
+pub mod pgb;
 pub mod preset;
 pub mod session;
 pub mod usb;
